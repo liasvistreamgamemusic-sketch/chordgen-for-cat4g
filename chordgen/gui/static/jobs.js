@@ -11,7 +11,7 @@ const STATUS_TEXT = { queued: "待ち", running: "実行中", done: "完了", fa
 const FINISHED_SHOWN = 5;
 // ブラウザは同じオリジンへの接続を 6 本までしか張らないので、SSE は実行中のジョブと、待ちのジョブの一部だけに張る
 // （残りの待ちのジョブは一覧を数秒ごとに取り直して見る）
-const MAX_SSE = 3;
+const MAX_SSE = 2;
 const LOG_LIMIT = 3000;
 
 const jobs = new Map(); // id → JobView

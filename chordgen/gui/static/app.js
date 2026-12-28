@@ -17,7 +17,7 @@ const POLL_WAITING_MS = 3000;
 setHandlers({
   forbidden: () => showBanner("forbidden", "この画面を開く権限がありません。コンソールに出ている URL から開き直してください。"),
   unreachable: () => {
-    if (!state.shutDown) showBanner("unreachable", "サーバーにつながりません。run.bat のコンソールが開いたままか確かめてください。つながると自動で戻ります。");
+    if (!state.shutDown) showBanner("unreachable", "サーバーにつながりません。終了している場合は、もう一度 chordgen を起動してください。つながると自動で戻ります。");
   },
   reachable: () => clearBanner("unreachable"),
 });
@@ -88,6 +88,7 @@ async function doShutdown() {
   state.shutDown = true;
   clearTimeout(infoTimer);
   closeAllJobs();
+  presence?.close();
   $("banner").hidden = true;
   $("shutdown-screen").hidden = false;
   document.title = "chordgen（終了しました）";
@@ -95,7 +96,17 @@ async function doShutdown() {
 
 // ---- 起動 -------------------------------------------------------------------
 
+/**
+ * この画面が開いていることを、つなぎっぱなしの接続でサーバーに知らせる。アイコンから起動したときは、
+ * 開いている画面がなくなるとサーバーが終わる。切れたらブラウザが自動でつなぎ直す。
+ */
+let presence = null;
+function announcePresence() {
+  presence = new EventSource("/api/presence", { withCredentials: true });
+}
+
 async function main() {
+  announcePresence();
   setupShutdown();
   setupInput(addAcceptedJob);
   setupResult();

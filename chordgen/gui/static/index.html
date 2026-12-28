@@ -150,6 +150,12 @@
               <option value="1" selected>1.0 倍</option>
             </select>
           </label>
+          <label class="player-volume" id="player-volume-box">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12"/></svg>
+            <span class="visually-hidden">音量</span>
+            <input type="range" id="player-volume" min="0" max="100" step="1" value="15">
+            <output id="player-volume-text" for="player-volume">15%</output>
+          </label>
           <button type="button" class="btn btn-small follow-btn" id="follow-btn">追従中</button>
         </div>
         <p class="player-reason" id="player-reason" role="status" hidden></p>
