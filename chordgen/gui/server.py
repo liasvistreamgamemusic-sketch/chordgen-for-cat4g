@@ -58,6 +58,9 @@ MAX_FIELD_BYTES = 4 * 1024 * 1024  # ファイル以外の欄（歌詞など）�
 MAX_TEXT_FIELD = 300  # 題名・アーティストの文字数の上限
 MAX_URL_LENGTH = 4096
 SSE_POLL_SEC = 0.2
+PRESENCE_POLL_SEC = 1.0
+AUTO_EXIT_GRACE_SEC = 8.0  # 画面がなくなってから終わるまで。再読み込みや開き直しでは終わらないだけの間を置く
+AUTO_EXIT_FIRST_SEC = 180.0  # 一度も画面が開かれないときに待つ時間
 SONG_NOT_FOUND_MESSAGE = "この曲の控えがありません（古い結果か、控えが消えています）。"
 _LANGUAGE_RE = re.compile(r"^[A-Za-z][A-Za-z_-]{0,31}$")
 _SAFE_SUFFIX_RE = re.compile(r"^\.[A-Za-z0-9]{1,10}$")
@@ -75,6 +78,9 @@ class ServerConfig:
     request_shutdown: Callable[[], None] | None = None  # サーバーを終わらせる（__main__ が uvicorn に向けて設定する）
     open_path: Callable[[Path, bool], None] | None = None  # フォルダを開く（テストで差し替える）
     ping_interval: float = 15.0
+    auto_exit: bool = False  # 開いている画面がなくなったら終わる（解析中なら、終わってから）
+    auto_exit_grace: float = AUTO_EXIT_GRACE_SEC
+    auto_exit_first: float = AUTO_EXIT_FIRST_SEC
 
     def allowed_hosts(self) -> set[str]:
         hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
@@ -306,6 +312,30 @@ def _sse(name: str, data: Any, seq: int | None = None) -> str:
     return f"{head}event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+class Presence:
+    """開いている画面の数を数え、だれもいない時間を測る。"""
+
+    def __init__(self, grace: float, first: float):
+        self.grace = grace
+        self.first = first
+        self.count = 0
+        self.seen = False
+        self._empty_since = time.monotonic()
+
+    def enter(self) -> None:
+        self.count += 1
+        self.seen = True
+
+    def leave(self) -> None:
+        self.count -= 1
+        if self.count == 0:
+            self._empty_since = time.monotonic()
+
+    def abandoned(self) -> bool:
+        """待つ時間を過ぎても、開いている画面がないか。"""
+        return self.count == 0 and time.monotonic() - self._empty_since >= (self.grace if self.seen else self.first)
+
+
 def create_app(config: ServerConfig) -> FastAPI:
     gui_dir = paths.work_dir() / "gui"
     if config.manager is None:
@@ -321,16 +351,28 @@ def create_app(config: ServerConfig) -> FastAPI:
     probe = config.device_probe
     opener = config.open_path or open_in_file_manager
     shutdown_started = threading.Event()
+    presence = Presence(config.auto_exit_grace, config.auto_exit_first)
 
     from contextlib import asynccontextmanager
+
+    async def exit_when_abandoned() -> None:
+        while not (presence.abandoned() and not manager.has_active()):
+            await asyncio.sleep(min(PRESENCE_POLL_SEC, config.auto_exit_grace))
+        log.info("開いている画面がなくなったので終了します")
+        shutdown_started.set()
+        if config.request_shutdown is not None:
+            config.request_shutdown()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         manager.start()
         probe.start()
+        watcher = asyncio.create_task(exit_when_abandoned()) if config.auto_exit else None
         try:
             yield
         finally:
+            if watcher is not None:
+                watcher.cancel()
             await run_in_threadpool(manager.close)
 
     app = FastAPI(title="chordgen", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -375,6 +417,26 @@ def create_app(config: ServerConfig) -> FastAPI:
         d["limits"] = info_mod.limits()
         d["fake"] = config.fake
         return d
+
+    @app.get("/api/presence")
+    async def api_presence(request: Request):
+        """画面が開いている間つなぎっぱなしにする接続。"""
+
+        async def stream():
+            presence.enter()
+            try:
+                yield ": open\n\n"
+                last_ping = time.monotonic()
+                while not (shutdown_started.is_set() or manager.closing or await request.is_disconnected()):
+                    if time.monotonic() - last_ping >= config.ping_interval:
+                        last_ping = time.monotonic()
+                        yield ": ping\n\n"
+                    await asyncio.sleep(min(PRESENCE_POLL_SEC, config.auto_exit_grace))
+            finally:
+                presence.leave()
+
+        return StreamingResponse(stream(), media_type="text/event-stream; charset=utf-8",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     # ---- ジョブ ----
     @app.post("/api/jobs", status_code=201)

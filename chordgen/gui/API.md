@@ -50,6 +50,11 @@
 - `mediaDlAvailable` は `chordgen.fetch.find_media_dl` で判定する（偽のジョブのときは常に true）。
 - `stages` は `plan_stages` が出しうる全段。実際に走る段はジョブごとに違う（Job の `stages` を見る）。
 
+## GET /api/presence（Server-Sent Events）
+
+画面が開いている間つなぎっぱなしにする接続（イベントは送らない）。`--auto-exit` で起動したサーバーは、この接続が
+なくなって 8 秒たち、待ちや実行中のジョブもなければ終わる。一度も画面が開かれないときは 3 分で終わる。
+
 ## POST /api/jobs（multipart/form-data）
 
 | 欄 | 内容 |
