@@ -399,3 +399,45 @@ def test_uncertain_ranges_and_symbol():
     assert out["extensions"]["analyzer.uncertain"] == [[1, 2], [4, 5]]
     assert out["chords"][0]["chord"] == "C7(b9)/E"
     assert out["chords"][0]["extensions"]["analyzer.alternative"] == "Em"
+
+
+# ---- 行の境目（make_grid は 1 小節 2 秒、小節 1 の頭が 1.0 秒）----
+
+
+def _lyric_lines(chords, lyrics):
+    doc = build_document(make_result(chords, make_grid(), lyrics=lyrics))
+    validate_document(doc)
+    lines = [ln for s in doc["song"]["sections"] for ln in s["lines"] if ln["lyrics"]]
+    return [(ln["measures"], [c["chord"] for c in ln["chords"]]) for ln in lines]
+
+
+def test_line_sung_from_the_second_half_starts_at_next_bar():
+    # 2 行目は小節 2 の 3 拍目から歌い出すので、小節 3 からの行。前の行は小節 2 まで伸びる
+    chords = [(1.0, 3.0, "C:maj", 0.9), (3.0, 5.0, "G:maj", 0.9), (5.0, 7.0, "F:maj", 0.9)]
+    lines = [AlignedLine("そら", [1.0, 2.5]), AlignedLine("うみ", [4.0, 5.0])]
+    assert _lyric_lines(chords, lines) == [(2, ["C", "G"]), (1, ["F"])]
+
+
+def test_line_sung_from_the_first_half_starts_at_its_bar():
+    chords = [(1.0, 3.0, "C:maj", 0.9), (3.0, 5.0, "G:maj", 0.9)]
+    assert _lyric_lines(chords, [AlignedLine("そら", [1.0, 2.0]), AlignedLine("うみ", [3.5, 4.0])]) == [
+        (1, ["C"]), (1, ["G"])]
+
+
+def test_chord_changing_under_early_words_goes_to_the_new_line():
+    chords = [(1.0, 3.0, "C:maj", 0.9), (3.0, 4.0, "G:maj", 0.9), (4.0, 5.0, "A:min", 0.9), (5.0, 7.0, "F:maj", 0.9)]
+    lines = [AlignedLine("そら", [1.0, 2.5]), AlignedLine("うみ", [4.0, 5.0])]
+    assert _lyric_lines(chords, lines) == [(2, ["C", "G"]), (1, ["Am", "F"])]
+
+
+def test_chord_under_the_end_of_previous_line_stays_there():
+    # 1 行目は小節 2 の頭まで歌い、2 行目は小節 2 の 2 拍目過ぎから歌い出す
+    chords = [(1.0, 3.0, "C:maj", 0.9), (3.0, 4.0, "G:maj", 0.9), (4.0, 5.0, "A:min", 0.9)]
+    lines = [AlignedLine("そら", [1.0, 3.1]), AlignedLine("うみ", [3.8, 4.5])]
+    assert _lyric_lines(chords, lines) == [(1, ["C", "G"]), (1, ["Am"])]
+
+
+def test_moving_chords_never_empties_a_line():
+    chords = [(1.0, 3.0, "C:maj", 0.9), (3.0, 5.0, "G:maj", 0.9)]
+    lines = [AlignedLine("そら", [1.0, 3.1]), AlignedLine("うみ", [3.8, 4.5])]
+    assert _lyric_lines(chords, lines) == [(1, ["C"]), (1, ["G"])]

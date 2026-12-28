@@ -38,6 +38,14 @@ def test_queries():
     assert S.queries(TrackMeta("【MV】")) == [] and S.queries(TrackMeta()) == []
 
 
+def test_line_starts_need_one_to_one_lines():
+    synced = "[00:01.50] あおいそら\n[00:05.00]\n[01:02.25] きみのうた\n"
+    assert S.line_starts(synced, "あおいそら\n\nきみのうた") == (1.5, 62.25)
+    assert S.line_starts(synced, "あおいそら") == ()
+    assert S.line_starts("[00:09.00] あおいそら\n[00:05.00] きみのうた", "あおいそら\nきみのうた") == ()
+    assert S.line_starts(None, "あ") == () and S.line_starts("[ar:x]\nあ", "あ") == ()
+
+
 def test_usable_filters_and_sorts():
     got = S.usable([_record(id=1, duration=210), _record(id=2, duration=201), _record(id=3, duration=300),
                     _record(id=4, instrumental=True), _record(id=5, plainLyrics=None), _record(id=6, duration=None),

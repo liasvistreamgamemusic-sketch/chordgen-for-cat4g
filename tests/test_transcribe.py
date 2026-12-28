@@ -188,4 +188,48 @@ def test_align_prefers_fine_times_per_line(monkeypatch):
     monkeypatch.setattr(L, "_qwen_align", lambda *a: [TimedWord("あお", 0.2, 0.6)])
     a, b = L.align_lyrics("v", [AlignedLine("あお", [None] * 2), AlignedLine("いそら", [None] * 3)], HEARD, "ja", "cpu")
     assert a.char_times == [0.2, 0.4]
-    assert b.char_times == [1.0, 1.5, 2.0]  # 細かい時刻が取れなかった行
+    # 細かい時刻が取れなかった行は、聞き取りの時刻。2 つの時刻の差（中央値 0.05 秒）の分を足す
+    assert b.char_times == [1.05, 1.55, 2.05]
+
+
+def _line(text, times, uncertain=()):
+    return AlignedLine(text, list(times), list(uncertain))
+
+
+def test_reconcile_replaces_only_large_disagreements():
+    rough = [_line("あいうえお", [10, 11, 12, 13, 14])]
+    fine = [_line("あいうえお", [7.0, 11.2, 12.2, 13.2, 14.2], [(0, 1)])]
+    out, = L.reconcile(fine, rough)
+    assert out.char_times == [10.2, 11.2, 12.2, 13.2, 14.2] and out.uncertain == [(0, 1)]
+
+
+def test_reconcile_uses_rough_when_nothing_was_aligned():
+    out, = L.reconcile([_line("あい", [None, None])], [_line("あい", [1.0, 2.0])])
+    assert out.char_times == [1.0, 2.0]
+
+
+def test_reconcile_drops_strays_far_from_the_line():
+    # 聞き取れなかった「ああ」が、16 秒前の間奏の頭に合ってしまった行
+    fine = [_line("ああ きせつが", [10, 12, None, 26.0, 26.2, 26.4, 26.6])]
+    out, = L.reconcile(fine, [_line("ああ きせつが", [None] * 7)])
+    assert out.char_times == [None, None, None, 26.0, 26.2, 26.4, 26.6]
+
+
+def _timed_lines(shift=0.0):
+    return [_line("あいう", [t + shift, t + shift + 1, t + shift + 2]) for t in (10, 20, 30, 40, 50, 60)]
+
+
+def test_anchor_lines_absorbs_offset_and_fixes_wrong_lines():
+    lines = _timed_lines()
+    lines[2] = _line("あいう", [None, None, None])
+    lines[3] = _line("あ いう", [31.0, None, 41.0, 42.0])  # 歌い出しだけ 9 秒早い
+    out = L.anchor_lines(lines, [7.0, 17.0, 27.0, 37.0, 47.0, 57.0])  # 頭の無音が 3 秒短い版の時刻
+    assert [x.char_times[0] for x in out] == [10.0, 20.0, 30.0, 40.0, 50.0, 60.0]
+    assert out[2].char_times == [30.0, 30.25, 30.5]
+    assert out[3].char_times == [40.0, None, 41.0, 42.0]
+
+
+def test_anchor_lines_rejects_another_version():
+    assert L.anchor_lines(_timed_lines(), [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) is None
+    assert L.anchor_lines(_timed_lines(), [1.0, 2.0]) is None
+    assert L.anchor_lines(_timed_lines()[:3], [10.0, 20.0, 30.0]) is None  # 照らす行が足りない

@@ -11,9 +11,11 @@
 - 歌詞のない行: bars_per_line 小節ごと。区切りは検出した最初の 1 拍目（歌詞があるときは歌い出しの
   小節）にそろえ、その前の余りの小節は短い行にする。position は 1 拍 = 1（コードポイント）で、
   前のコード名が重ならないように少し右へずらす。
-- 歌詞のある行: 歌い出しの小節から始め、次の行の始まりまで。歌い出しが小節の頭より 1 拍以内だけ
-  早いときは、その次の小節から始める。歌い終わりから次の行まで 2 小節以上
+- 歌詞のある行: 歌い出しの小節から始め、次の行の始まりまで。歌い出しが小節の後半なら、その次の
+  小節から始める。歌い終わりから次の行まで 2 小節以上
   空くときは、その間を歌詞のない行にする。
+- 小節の途中で行が替わるところのコードは、小節ではなく、そのとき歌っている行に置く（前の行を歌い終わる
+  前に鳴るコードは前の行、次の行を歌い出してから鳴るコードは次の行）。小節番号はそのまま。
 - 行をまたぐコードは、次の行の先頭で同じコードを書き直し、前の側に tieToNext を付ける。
 """
 
@@ -38,7 +40,11 @@ SECTION_NAMES = {
     "intro": "イントロ", "verse": "Aメロ", "pre-chorus": "Bメロ", "chorus": "サビ",
     "bridge": "Cメロ", "interlude": "間奏", "outro": "アウトロ",
 }
-PICKUP_BEATS = 1.0  # 歌い出しが小節の頭よりこの拍数以内だけ早ければ、次の小節から始まる行とみなす
+# 歌い出しが次の小節の頭より、小節のこの割合以内だけ早ければ、次の小節から始まる行とみなす。
+# 半分に、歌い出しの時刻のゆれ（0.1 秒ほど）の分を足してある
+PICKUP_BAR_RATIO = 0.55
+LONG_PICKUP_BEATS = 1.0  # 歌い出しがこれより早ければ、その間に替わるコードは次の行に置く
+CHORD_LEAD_BEATS = 0.5  # 歌い出しよりこの拍数まで早いコードは、その行のコードとみなす
 PICKUP_BARS = 1  # 歌い出しが区間の頭よりこの小節数だけ早くても、次の区間の行とみなす
 MAX_LINES = 2000
 MAX_CHORDS_PER_LINE = 200
@@ -65,6 +71,8 @@ class _LineSpec:
     b0: int  # 格子の小節番号（0 始まり、この行の最初の小節）
     b1: int  # この行の次の小節
     aligned: AlignedLine | None = None
+    cut: float | None = None  # この拍から後に始まるコードをこの行に置く。None は行の最初の小節の頭
+    cut_end: float | None = None  # この拍から後に始まるコードは次の行に置く
 
 
 # ---- 小さな道具 ----
@@ -227,6 +235,12 @@ def _chunk(a: int, b: int, size: int, phase: int) -> list[_LineSpec]:
     return out
 
 
+def _pickup_beats(grid: Grid, first_pos: float) -> float:
+    """歌い出しを次の小節に繰り上げてよい拍数。"""
+    bar = grid.bar_of_pos(first_pos)
+    return (grid.bar_start_pos(bar + 1) - grid.bar_start_pos(bar)) * PICKUP_BAR_RATIO
+
+
 def _lyric_specs(grid: Grid, lyrics: list[AlignedLine], first_bar: int, end_bar: int, bpl: int) -> list[_LineSpec]:
     starts: list[int] = []
     sung_end: list[int] = []  # 歌い終わりの小節の次
@@ -236,7 +250,8 @@ def _lyric_specs(grid: Grid, lyrics: list[AlignedLine], first_bar: int, end_bar:
         if timed:
             first = min(t for _, t in timed)
             last = max(t for _, t in timed)
-            s = max(grid.bar_of_pos(round(grid.beat_pos(first) + PICKUP_BEATS, 2)), floor)
+            pos = round(grid.beat_pos(first), 2)
+            s = max(grid.bar_of_pos(round(pos + _pickup_beats(grid, pos), 2)), floor)
             e = max(grid.bar_of_time(last) + 1, s + 1)
         else:  # 時刻が分からない行は前の行のすぐ後ろに置く
             s = floor
@@ -257,6 +272,33 @@ def _lyric_specs(grid: Grid, lyrics: list[AlignedLine], first_bar: int, end_bar:
     return specs
 
 
+def _set_cuts(specs: list[_LineSpec], grid: Grid, chords: list[_Chord]) -> None:
+    """続く 2 つの歌詞の行について、境目の近くのコードをどちらの行に置くかを決める。
+
+    隣の行のコードを全部取って、コードのない行にはしない。
+    """
+    for a, b in zip(specs, specs[1:]):
+        if a.aligned is None or b.aligned is None or a.b1 != b.b0:
+            continue
+        ta, tb = _timed(a.aligned), _timed(b.aligned)
+        if not ta or not tb:
+            continue
+        edge = float(grid.bar_start_pos(b.b0))
+        sung_until = grid.beat_pos(max(t for _, t in ta))
+        first = grid.beat_pos(min(t for _, t in tb))
+        cut = edge
+        if edge - first > LONG_PICKUP_BEATS:
+            cut = max(first - CHORD_LEAD_BEATS, float(grid.bar_start_pos(a.b1 - 1)))
+        elif first - CHORD_LEAD_BEATS > edge and sung_until >= edge:
+            cut = min(first - CHORD_LEAD_BEATS, sung_until + CHORD_LEAD_BEATS)
+        end = float(grid.bar_start_pos(b.b1))
+        begin = float(grid.bar_start_pos(a.b0)) if a.cut is None else a.cut
+        stays = any(cut <= c.p_start < end for c in chords) if cut > edge else any(
+            begin <= c.p_start < cut for c in chords)
+        if cut != edge and stays:
+            a.cut_end = b.cut = round(cut, 2)
+
+
 # ---- コードと歌詞の位置 ----
 
 
@@ -266,10 +308,21 @@ def _pieces(spec: _LineSpec, grid: Grid, chords: list[_Chord]) -> list[tuple[_Ch
     chords は始まりの順で重なりがない（_prepare_chords の結果）ので、終わりも昇順。
     """
     p0, p1 = grid.bar_start_pos(spec.b0), grid.bar_start_pos(spec.b1)
+    start = p0 if spec.cut is None else spec.cut
+    end = p1 if spec.cut_end is None else spec.cut_end
     out = []
-    for c in chords[bisect_right(chords, p0, key=lambda c: c.p_end) :]:
-        if c.p_start >= p1:
+    for c in chords[bisect_right(chords, min(start, p0), key=lambda c: c.p_end) :]:
+        if c.p_start >= end:
             break
+        # 境目をずらした側では、コードを切らずに、始まった側の行にまるごと置く
+        if spec.cut is not None and c.p_start < start:
+            continue
+        if spec.cut_end is not None and c.p_end > end:
+            out.append((c, max(c.p_start, start), c.p_end, c.p_start < start, False))
+            continue
+        if spec.cut is not None:
+            out.append((c, c.p_start, min(c.p_end, p1), False, c.p_end > p1))
+            continue
         s, e = max(c.p_start, p0), min(c.p_end, p1)
         if e - s <= 0:
             continue
@@ -365,7 +418,7 @@ def _fit_chord_limit(specs: list[_LineSpec], grid: Grid, chords: list[_Chord]) -
         spec = todo.pop(0)
         if spec.b1 - spec.b0 > 1 and len(_pieces(spec, grid, chords)) > MAX_CHORDS_PER_LINE:
             mid = (spec.b0 + spec.b1) // 2
-            todo[:0] = [_LineSpec(spec.b0, mid, spec.aligned), _LineSpec(mid, spec.b1)]
+            todo[:0] = [_LineSpec(spec.b0, mid, spec.aligned, spec.cut), _LineSpec(mid, spec.b1, cut_end=spec.cut_end)]
             continue
         out.append(spec)
     return out
@@ -515,6 +568,7 @@ def build_document(result: AnalysisResult, *, bars_per_line: int = 4) -> dict:
             specs = _chunk(first_bar, end_bar, bars_per_line, phase)
         starts = _section_starts(grid, result.sections, first_bar, end_bar)
         for g in _group_by_section(specs, starts, bars_per_line):
+            _set_cuts(g.specs, grid, chords)  # 小節番号は区間ごとに数えるので、区間をまたいでは移さない
             fitted = _fit_chord_limit(g.specs, grid, chords)
             parts = [fitted[i : i + MAX_LINES] for i in range(0, len(fitted), MAX_LINES)]
             for pi, part in enumerate(parts):
