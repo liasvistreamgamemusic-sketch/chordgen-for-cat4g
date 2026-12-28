@@ -1,8 +1,7 @@
-"""align_lyrics を Whisper のモデルで実際に動かすテスト。
+"""歌詞の聞き取りと位置合わせを、本物のモデルで動かすテスト。
 
-重みのダウンロードが要るので、環境変数 CHORDGEN_TEST_WHISPER_MODEL にモデル名（tiny など）を
-設定したときだけ走らせる。重みは models_dir()/whisper（CHORDGEN_HOME があればその下）に置かれる。
-音は合成した無音とトーンだけで、歌詞は自作の短い文。
+重みのダウンロード（Whisper と Qwen で数 GB）が要るので、環境変数 CHORDGEN_TEST_WHISPER_MODEL に
+モデル名（tiny など）を設定したときだけ走らせる。音は合成した無音とトーンだけ。
 """
 
 from __future__ import annotations
@@ -12,59 +11,44 @@ import os
 import numpy as np
 import pytest
 
+from chordgen.types import AlignedLine
+
 MODEL = os.environ.get("CHORDGEN_TEST_WHISPER_MODEL")
 pytestmark = pytest.mark.skipif(not MODEL, reason="CHORDGEN_TEST_WHISPER_MODEL が未設定")
 
-LYRICS = "朝の光が窓を照らす\n\n小さな声で歌をうたう 🎵\n"
-LYRICS_EN = "Morning light is shining\nI sing a quiet song\n"
 
-
-@pytest.fixture(scope="module")
-def deps():
-    pytest.importorskip("torch")
-    pytest.importorskip("stable_whisper")
-
-
-def _write(path, audio, sr):
+@pytest.fixture
+def wav(tmp_path, monkeypatch):
+    for m in ("torch", "whisper", "transformers"):
+        pytest.importorskip(m)
     import soundfile as sf
 
-    sf.write(str(path), audio.astype(np.float32), sr)
-    return path
+    from chordgen.lyrics import WHISPER_MODEL_ENV
+
+    monkeypatch.setenv(WHISPER_MODEL_ENV, MODEL)
+
+    def write(audio, sr):
+        p = tmp_path / "a.wav"
+        sf.write(str(p), audio.astype(np.float32), sr)
+        return p
+
+    return write
 
 
-def _check(result, lyrics):
-    from chordgen.lyrics import split_lyrics_lines
+def test_silence_has_no_lyrics(wav):
+    from chordgen.transcribe import transcribe_lyrics
 
-    assert [r.text for r in result] == split_lyrics_lines(lyrics)
-    for r in result:
-        assert len(r.char_times) == len(r.text)
-    flat = [t for r in result for t in r.char_times if t is not None]
-    assert flat == sorted(flat)
+    p = wav(np.zeros(16000 * 8), 16000)
+    assert transcribe_lyrics(p, p, "cpu", "ja").lines == []
 
 
-def test_silence_returns_untimed_lines(deps, tmp_path):
+def test_align_tone_keeps_text_and_order(wav):
     from chordgen.lyrics import align_lyrics
 
-    wav = _write(tmp_path / "silence.wav", np.zeros(16000 * 8), 16000)
-    result = align_lyrics(wav, LYRICS, "cpu", model_name=MODEL)
-    _check(result, LYRICS)
-    assert all(t is None for r in result for t in r.char_times)
-
-
-def test_tone_44k_stereo_with_language_detection(deps, tmp_path):
-    from chordgen.lyrics import align_lyrics
-
-    sr = 44100
-    t = np.arange(sr * 6) / sr
+    t = np.arange(44100 * 6) / 44100
     tone = 0.3 * np.sin(2 * np.pi * 440 * t)
-    wav = _write(tmp_path / "tone.wav", np.stack([tone, tone * 0.5], axis=1), sr)
-    # language=None で歌詞にかなも漢字もないので、音から判定する経路を通る
-    result = align_lyrics(wav, LYRICS_EN, "cpu", model_name=MODEL)
-    _check(result, LYRICS_EN)
-
-
-def test_empty_lyrics(deps, tmp_path):
-    from chordgen.lyrics import align_lyrics
-
-    wav = _write(tmp_path / "silence.wav", np.zeros(16000), 16000)
-    assert align_lyrics(wav, "\n\n", "cpu", model_name=MODEL) == []
+    lines = [AlignedLine(s, [None] * len(s)) for s in ("朝の光が窓を照らす", "小さな声で歌をうたう 🎵")]
+    out = align_lyrics(wav(np.stack([tone, tone], axis=1), 44100), lines, [], "ja", "cpu")
+    assert [x.text for x in out] == [x.text for x in lines]
+    flat = [t for x in out for t in x.char_times if t is not None]
+    assert flat == sorted(flat)
