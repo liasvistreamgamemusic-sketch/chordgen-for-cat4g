@@ -7,6 +7,7 @@
 <title>chordgen</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23304a9e'/%3E%3Cpath d='M9 22V9l14-3v13' fill='none' stroke='white' stroke-width='2.4'/%3E%3Ccircle cx='7' cy='22' r='3' fill='white'/%3E%3Ccircle cx='21' cy='19' r='3' fill='white'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="result.css">
 <script type="module" src="app.js"></script>
 </head>
 <body>
@@ -31,7 +32,7 @@
   <div class="col col-left">
 
     <section class="panel" aria-labelledby="input-heading">
-      <h2 id="input-heading" class="panel-title">音源と歌詞</h2>
+      <h2 id="input-heading" class="panel-title">曲を解析する</h2>
       <form id="job-form" novalidate>
         <div class="field">
           <span class="label" id="file-label">音源ファイル</span>
@@ -58,28 +59,33 @@
           <p class="hint" id="url-note">ファイルと URL はどちらか一方を使います。</p>
         </div>
 
-        <div class="field">
-          <div class="label-row">
-            <label class="label" for="lyrics-input">歌詞<span class="optional">任意</span></label>
-            <button type="button" class="btn btn-small btn-quiet" id="lyrics-file-btn">テキストファイルから読む</button>
-            <input type="file" id="lyrics-file" hidden tabindex="-1" accept=".txt,text/plain">
-          </div>
-          <textarea id="lyrics-input" name="lyrics" rows="7" spellcheck="false"
-                    aria-describedby="lyrics-note"></textarea>
-          <p class="hint" id="lyrics-note">1 行が譜面の 1 行になります。空行は区間の区切りです。歌詞があると、コードを歌詞の文字の上に置きます。</p>
-        </div>
+        <details class="advanced" id="extra">
+          <summary>歌詞・題名を入れる<span class="summary-state" id="extra-state">空なら自動で決めます</span></summary>
+          <div class="advanced-body">
+            <div class="field">
+              <div class="label-row">
+                <label class="label" for="lyrics-input">歌詞<span class="optional">任意</span></label>
+                <button type="button" class="btn btn-small btn-quiet" id="lyrics-file-btn">テキストファイルから読む</button>
+                <input type="file" id="lyrics-file" hidden tabindex="-1" accept=".txt,text/plain">
+              </div>
+              <textarea id="lyrics-input" name="lyrics" rows="6" spellcheck="false"
+                        aria-describedby="lyrics-note"></textarea>
+              <p class="hint" id="lyrics-note"><span id="lyrics-empty-note">空なら自動で聞き取ります。</span>入れるときは、1 行が譜面の 1 行、空行が区間の区切りになります。</p>
+            </div>
 
-        <div class="field-pair">
-          <div class="field">
-            <label class="label" for="title-input">題名<span class="optional">任意</span></label>
-            <input type="text" id="title-input" name="title" autocomplete="off" aria-describedby="meta-note">
+            <div class="field-pair">
+              <div class="field">
+                <label class="label" for="title-input">題名<span class="optional">任意</span></label>
+                <input type="text" id="title-input" name="title" autocomplete="off" aria-describedby="meta-note">
+              </div>
+              <div class="field">
+                <label class="label" for="artist-input">アーティスト<span class="optional">任意</span></label>
+                <input type="text" id="artist-input" name="artist" autocomplete="off" aria-describedby="meta-note">
+              </div>
+            </div>
+            <p class="hint hint-tight" id="meta-note">空なら、URL の情報・音源のタグ・ファイル名から決まります。</p>
           </div>
-          <div class="field">
-            <label class="label" for="artist-input">アーティスト<span class="optional">任意</span></label>
-            <input type="text" id="artist-input" name="artist" autocomplete="off" aria-describedby="meta-note">
-          </div>
-        </div>
-        <p class="hint hint-tight" id="meta-note">空なら、URL の情報・音源のタグ・ファイル名から決まります。</p>
+        </details>
 
         <details class="advanced" id="advanced">
           <summary>詳細な設定</summary>
@@ -107,7 +113,7 @@
 
   <div class="col col-right">
     <section class="panel panel-result" id="result" aria-labelledby="result-heading" tabindex="-1">
-      <div class="result-head">
+      <div class="result-head" id="result-head">
         <h2 id="result-heading" class="panel-title">下書き</h2>
         <div class="result-actions" id="result-actions" hidden>
           <a class="btn btn-small" id="download-btn" href="#" download>ファイルを保存</a>
@@ -118,6 +124,69 @@
         </div>
       </div>
       <p class="form-error" id="result-error" role="alert" hidden></p>
+
+      <div class="deck" id="deck" hidden>
+        <div class="inline-confirm leave-confirm" id="leave-confirm" role="alertdialog" aria-label="直しかけの歌詞の確認" hidden></div>
+        <div class="player" id="player" role="group" aria-label="再生">
+          <audio id="audio" preload="metadata"></audio>
+          <button type="button" class="btn btn-small skip-btn" id="player-back" aria-label="5 秒戻る">−5 秒</button>
+          <button type="button" class="play-btn" id="player-play" aria-label="再生">
+            <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+            <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>
+          </button>
+          <button type="button" class="btn btn-small skip-btn" id="player-forward" aria-label="5 秒進む">+5 秒</button>
+          <span class="player-clock"><span id="player-time">0:00</span><span class="player-total"> / <span id="player-duration">—</span></span></span>
+          <div class="player-track">
+            <div class="player-marks" id="player-marks" aria-hidden="true"></div>
+            <input type="range" id="player-seek" min="0" max="1" step="0.01" value="0" aria-label="再生の位置">
+          </div>
+          <label class="player-speed"><span class="visually-hidden">再生の速さ</span>
+            <select id="player-speed">
+              <option value="0.5">0.5 倍</option>
+              <option value="0.6">0.6 倍</option>
+              <option value="0.7">0.7 倍</option>
+              <option value="0.8">0.8 倍</option>
+              <option value="0.9">0.9 倍</option>
+              <option value="1" selected>1.0 倍</option>
+            </select>
+          </label>
+          <button type="button" class="btn btn-small follow-btn" id="follow-btn">追従中</button>
+        </div>
+        <p class="player-reason" id="player-reason" role="status" hidden></p>
+        <nav class="toc" id="toc" aria-label="区間"></nav>
+        <div class="strip">
+          <p class="strip-text" id="strip-text"></p>
+          <div class="strip-actions">
+            <button type="button" class="btn btn-small" id="review-prev" aria-label="前の要確認へ">前へ</button>
+            <button type="button" class="btn btn-small" id="review-next">次の要確認へ</button>
+            <button type="button" class="btn btn-small btn-accent" id="edit-open">歌詞を直す</button>
+          </div>
+        </div>
+      </div>
+      <p class="hint edit-reason" id="edit-reason" hidden></p>
+
+      <div class="editor" id="editor" role="group" aria-label="歌詞を直す" hidden>
+        <div class="edit-pane">
+          <div class="edit-gutter-wrap"><div id="edit-gutter"></div></div>
+          <div class="edit-field">
+            <div class="edit-mirror-wrap" aria-hidden="true"><div id="edit-mirror"></div></div>
+            <textarea id="lyrics-edit" wrap="off" spellcheck="false" aria-label="歌詞の全行" aria-describedby="edit-note"></textarea>
+          </div>
+        </div>
+        <div class="edit-progress" id="edit-progress" hidden>
+          <span id="edit-progress-text"></span>
+          <span class="edit-progress-bar" id="edit-progress-bar" aria-hidden="true"><span></span></span>
+        </div>
+        <p class="form-error" id="edit-error" role="alert" hidden></p>
+        <div class="edit-actions" id="edit-actions">
+          <button type="button" class="btn btn-primary" id="edit-submit">この歌詞で合わせ直す</button>
+          <button type="button" class="btn" id="edit-stop" hidden>中止</button>
+          <button type="button" class="btn" id="edit-close">やめる</button>
+          <span class="edit-state" id="edit-state"></span>
+        </div>
+        <p class="hint" id="edit-note">1 行が譜面の 1 行、空行が区間の区切りです。<kbd>Ctrl</kbd>+<kbd>Enter</kbd> で再生・停止、<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> でカーソルの行から再生します。</p>
+      </div>
+
       <div id="preview" class="preview">
         <p class="empty">解析が終わると、ここにコード譜の下書きが出ます。下の一覧から前の結果も開けます。</p>
       </div>

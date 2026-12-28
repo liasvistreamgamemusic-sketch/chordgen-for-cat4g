@@ -570,10 +570,10 @@ def create_app(config: ServerConfig) -> FastAPI:
         upload_dir.mkdir(parents=True, exist_ok=True)
         lyrics_path = upload_dir / "lyrics.txt"
         lyrics_path.write_text(lyrics.replace("\r\n", "\n").replace("\r", "\n"), encoding="utf-8")
-        job = Job(id=job_id, source_kind="file", source="", source_name=output.name,
+        job = Job(id=job_id, source_kind="file", source="", source_name=listed.get("title") or output.name,
                   options=JobOptions(has_lyrics=True), title=listed.get("title"), artist=listed.get("artist"),
                   lyrics_path=lyrics_path, upload_dir=upload_dir, work_dir=manager.job_work_dir(job_id),
-                  output_path=str(output), song_id=song_id)
+                  output_path=str(output), output_name=output.name, song_id=song_id)
         try:
             manager.submit(job)
         except RuntimeError as e:

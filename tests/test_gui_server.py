@@ -499,6 +499,7 @@ def test_song_playback_and_realign(gui, app_home):
     new = "\n".join("なおした" + line for line in song["lyrics"].splitlines())
     r = gui.client.post(f"/api/songs/{song_id}/lyrics", json={"lyrics": new, "outputName": name})
     assert r.status_code == 201, r.text
+    assert (r.json()["job"]["sourceName"], r.json()["job"]["outputName"]) == ("控えの曲", name)
     d = gui.wait(r.json()["id"])
     assert (d["status"], d["kind"], d["songId"], d["outputName"]) == ("done", "realign", song_id, name)
     assert [s["stage"] for s in d["stages"]] == ["lyrics", "write"]

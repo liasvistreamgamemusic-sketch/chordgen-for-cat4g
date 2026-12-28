@@ -63,6 +63,11 @@ export function formatBytes(n) {
   return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
+/** API の真偽値。フォームの値（"true"、"1"）も受ける。 */
+export function truthy(v) {
+  return v === true || v === "true" || v === 1 || v === "1";
+}
+
 /** ISO 8601 の秒。読めなければ null。 */
 export function parseTime(iso) {
   if (!iso) return null;
