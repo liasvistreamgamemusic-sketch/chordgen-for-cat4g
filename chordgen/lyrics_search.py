@@ -49,9 +49,24 @@ class FoundLyrics:
     text: str
     url: str
     duration: float | None
+    line_starts: tuple[float, ...] = ()  # 空行を除いた各行の歌い出し（秒）。時刻つきの歌詞が無ければ空
 
+
+_LRC_RE = re.compile(r"^\[(\d{1,3}):(\d{1,2}(?:\.\d{1,3})?)\](.*)$")
 
 # ---- 通信しない部分 ----
+
+
+def line_starts(synced: Any, text: str) -> tuple[float, ...]:
+    """時刻つきの歌詞（LRC）から、text の各行の歌い出しを取り出す。行が 1 対 1 に対応しなければ空。"""
+    if not isinstance(synced, str) or len(synced) > 2 * MAX_TEXT_CHARS:
+        return ()
+    timed = [(int(m[1]) * 60 + float(m[2]), m[3].strip()) for m in map(_LRC_RE.match, synced.splitlines()) if m]
+    timed = [x for x in timed if x[1]]
+    starts = tuple(t for t, _ in timed)
+    if [x for _, x in timed] != [x.strip() for x in text.splitlines() if x.strip()] or list(starts) != sorted(starts):
+        return ()
+    return starts
 
 
 def clean_title(title: str) -> str:
@@ -94,7 +109,7 @@ def usable(records: Any, duration: float) -> list[FoundLyrics]:
             continue
         if length is not None and abs(length - duration) > DURATION_TOLERANCE_SEC:
             continue
-        found.append(FoundLyrics(text.strip(), f"{API_URL}/get/{r['id']}", length))
+        found.append(FoundLyrics(text.strip(), f"{API_URL}/get/{r['id']}", length, line_starts(r.get("syncedLyrics"), text)))
     found.sort(key=lambda f: abs(f.duration - duration) if f.duration is not None else DURATION_TOLERANCE_SEC)
     return found[:MAX_CANDIDATES]
 

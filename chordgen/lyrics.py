@@ -51,6 +51,12 @@ QWEN_LANGUAGES = {
 MAX_GROUP_SEC = 25.0  # 一度に合わせる長さ
 GROUP_MARGIN_SEC = 0.5  # 区間の前後に足す余白
 MIN_LINE_SEC = 1.0  # 時刻の分からない行に見込む最低の長さ
+DISAGREE_SEC = 0.4  # 細かい位置合わせが聞き取りとこれを超えて違えば、聞き取りの時刻を採る
+MAX_LINE_GAP_SEC = 6.0  # 1 行の中でこれより長く間が空けば、文字の少ない側を合わせ損ねとみなす
+MIN_ANCHORS = 5  # 時刻つきの歌詞を使うのに要る、照らせる行の数
+MAX_ANCHOR_SPREAD_SEC = 0.7  # 時刻つきの歌詞と聞き取りの差のばらつき（中央値）がこれを超えたら、別の版とみなす
+ANCHOR_SLACK_SEC = 0.5  # 次の行の歌い出しを、これだけ過ぎた文字までは前の行の文字とみなす
+SEC_PER_CHAR = 0.25  # 時刻の手がかりが無い行で見込む、1 文字の長さ
 SNAP_SEC = 0.1  # 歌の音の出だしがこの距離にあれば、そこへ寄せる
 # LCS の表の大きさの上限（int32 で約 100MB）。超えたら difflib で近似する
 _LCS_MAX_CELLS = 25_000_000
@@ -352,6 +358,91 @@ def snap_to_onsets(lines: Sequence[AlignedLine], onsets: Sequence[float], width:
     return out
 
 
+def _first(line: AlignedLine) -> float | None:
+    return next((t for t in line.char_times if t is not None), None)
+
+
+def reconcile(fine: Sequence[AlignedLine], rough: Sequence[AlignedLine],
+              limit: float = DISAGREE_SEC) -> list[AlignedLine]:
+    """細かい位置合わせのうち、聞き取りの時刻と大きく違う文字を、聞き取りの時刻に置き換える。
+
+    細かい位置合わせは普段は正確だが、区間の最初の文字を区間の頭に張り付けるなど、大きく外すことがある。
+    聞き取りは一定の割合で早めに出るので、その分（差の中央値）を足して比べる。
+    """
+    pairs = [(a, b) for f, r in zip(fine, rough) for a, b in zip(f.char_times, r.char_times)]
+    diffs = [a - b for a, b in pairs if a is not None and b is not None]
+    bias = float(np.median(diffs)) if diffs else 0.0
+    times: list[float | None] = []
+    for a, b in pairs:
+        keep = b is None or (a is not None and abs(a - b - bias) <= limit)
+        times.append(a if keep else b + bias)
+    times = _keep_monotonic(times)
+    out, k = [], 0
+    for line in fine:
+        n = len(line.text)
+        kept = _drop_strays(times[k: k + n])
+        out.append(AlignedLine(line.text, _fill_inner_gaps_of(line.text, kept), list(line.uncertain)))
+        k += n
+    return out
+
+
+def _drop_strays(times: Sequence[float | None]) -> list[float | None]:
+    """長い間で切れた時刻のうち、文字のいちばん多いまとまりだけを残す。"""
+    groups: list[list[int]] = []
+    for i, t in enumerate(times):
+        if t is None:
+            continue
+        last = times[groups[-1][-1]] if groups else None
+        if last is not None and t - last <= MAX_LINE_GAP_SEC:
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+    keep = set(max(groups, key=len, default=[]))
+    return [t if i in keep else None for i, t in enumerate(times)]
+
+
+def _fill_inner_gaps_of(text: str, times: Sequence[float | None]) -> list[float | None]:
+    """時刻を付ける文字だけを取り出して、はさまれた所を補う。"""
+    index = [i for i, c in enumerate(text) if is_timed_char(c)]
+    out: list[float | None] = [None] * len(text)
+    for i, t in zip(index, _fill_inner_gaps([times[i] for i in index])):
+        out[i] = t
+    return out
+
+
+def anchor_lines(lines: Sequence[AlignedLine], starts: Sequence[float]) -> list[AlignedLine] | None:
+    """各行の歌い出しを、時刻つきの歌詞の時刻に合わせる。別の版の時刻らしければ None。
+
+    音源の頭の長さの違いは、今の時刻との差の中央値で吸収する。
+    """
+    if len(starts) != len(lines):
+        return None
+    diffs = [f - s for f, s in zip(map(_first, lines), starts) if f is not None]
+    if len(diffs) < MIN_ANCHORS:
+        return None
+    offset = float(np.median(diffs))
+    if float(np.median([abs(d - offset) for d in diffs])) > MAX_ANCHOR_SPREAD_SEC:
+        return None
+    begins = [max(0.0, s + offset) for s in starts]
+    out = []
+    for k, line in enumerate(lines):
+        begin = begins[k]
+        limit = begins[k + 1] + ANCHOR_SLACK_SEC if k + 1 < len(lines) else float("inf")
+        index = [i for i, c in enumerate(line.text) if is_timed_char(c)]
+        times = [t if t is not None and begin <= t <= limit else None for t in (line.char_times[i] for i in index)]
+        if times:
+            times[0] = begin
+            if times[-1] is None:
+                known = max(i for i, t in enumerate(times) if t is not None)
+                rest = len(times) - 1 - known
+                times[-1] = max(times[known], min(times[known] + SEC_PER_CHAR * rest, limit - ANCHOR_SLACK_SEC))
+        full: list[float | None] = [None] * len(line.text)
+        for i, t in zip(index, _fill_inner_gaps(times)):
+            full[i] = t
+        out.append(AlignedLine(line.text, full, list(line.uncertain)))
+    return out
+
+
 def _qwen_align(audio: np.ndarray, lines: Sequence[AlignedLine], language: str, device: str) -> list[TimedWord]:
     import torch
     from transformers import AutoModelForTokenClassification, AutoProcessor
@@ -388,10 +479,12 @@ def align_lyrics(
     language: str,
     device: str,
     onsets: Sequence[float] = (),
+    line_starts: Sequence[float] = (),
 ) -> list[AlignedLine]:
     """歌詞の各文字の時刻を決める。lines の char_times は使わず、text と uncertain を引き継ぐ。
 
     heard は聞き取りの結果（Transcript.words）。歌詞を直した後の合わせ直しでも、同じものを渡せばよい。
+    line_starts は、時刻つきの歌詞が見つかったときの各行の歌い出し（別の音源の時刻でもよい）。
     """
     if not lines:
         return []
@@ -404,14 +497,26 @@ def align_lyrics(
     else:
         try:
             fine = build_aligned_lines(texts, _qwen_align(load_audio_16k(vocals_path), rough, name, device))
-            best = [f if any(t is not None for t in f.char_times) else r for f, r in zip(fine, rough)]
+            best = reconcile(fine, rough)
         except Exception as e:
             log.warning("細かい位置合わせに失敗したので、おおよその時刻を使います: %s: %s", type(e).__name__, e)
         finally:
             release_gpu()
     for line, src in zip(best, lines):
         line.uncertain = list(src.uncertain)
-    return snap_to_onsets(best, onsets)
+    best = snap_to_onsets(best, onsets)
+    if line_starts:
+        anchored = anchor_lines(best, line_starts)
+        if anchored is None:
+            log.warning("見つけた歌詞の時刻が音源と合わないので、文字だけを使います")
+        else:
+            best = anchored
+    return best
+
+
+def to_words(lines: Sequence[AlignedLine]) -> list[TimedWord]:
+    """合わせ終えた歌詞を、次の位置合わせの手がかり（1 文字ずつの単語）にする。"""
+    return [TimedWord(c, t, t) for line in lines for c, t in zip(line.text, line.char_times) if t is not None]
 
 
 def plain_lines(lyrics_text: str) -> list[AlignedLine]:

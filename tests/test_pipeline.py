@@ -82,7 +82,7 @@ def test_default_uses_whole_song_model_and_hears_lyrics(fakes, audio_file):
 
 
 def _found():
-    return types.SimpleNamespace(text=FOUND_LYRICS, url="https://lrclib.net/api/get/1")
+    return types.SimpleNamespace(text=FOUND_LYRICS, url="https://lrclib.net/api/get/1", line_starts=(1.0, 3.0))
 
 
 def test_found_lyrics_are_used_when_they_match(fakes, audio_file):
@@ -90,6 +90,7 @@ def test_found_lyrics_are_used_when_they_match(fakes, audio_file):
     result = analyze(audio_file, options=PipelineOptions(device="cpu"))
     assert [ln.text for ln in result.lyrics] == ["みつけた", "うた"]
     assert fakes.args_of("transcribe_lyrics")[4] is False  # ほかの聞き取りとの照合は省く
+    assert fakes.args_of("align_lyrics")[6] == (1.0, 3.0)  # 時刻つきの歌詞の、行の歌い出し
     assert result.extras["analyzer.lyricsSource"] == "found"
     assert result.extras["analyzer.lyricsUrl"] == "https://lrclib.net/api/get/1"
 
@@ -222,7 +223,7 @@ def test_bass_runs_after_snap(fakes, audio_file):
 
 def test_lyrics_use_vocals_and_language(fakes, audio_file):
     result = analyze(audio_file, lyrics_text="そらに\n\nうかぶ\n", options=PipelineOptions(lyrics_language="ja", **CPU))
-    path, lines, _, lang, device, _ = fakes.args_of("align_lyrics")
+    path, lines, _, lang, device, _, _ = fakes.args_of("align_lyrics")
     assert path.name == "vocals.wav"
     assert [ln.text for ln in lines] == ["そらに", "うかぶ"]
     assert (device, lang) == ("cpu", "ja")

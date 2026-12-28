@@ -176,12 +176,12 @@ class FakeStages:
 
         mod("bass", detect_bass=detect_bass)
 
-        def align_lyrics(vocals_path, lines, heard, language, device, onsets=()):
-            f._hit("align_lyrics", vocals_path, lines, heard, language, device, onsets)
+        def align_lyrics(vocals_path, lines, heard, language, device, onsets=(), line_starts=()):
+            f._hit("align_lyrics", vocals_path, lines, heard, language, device, onsets, line_starts)
             return [AlignedLine(ln.text, [float(i) for i in range(len(ln.text))], ln.uncertain) for ln in lines]
 
         mod("lyrics", align_lyrics=align_lyrics, plain_lines=lyrics_module.plain_lines,
-            guess_language=lyrics_module.guess_language)
+            guess_language=lyrics_module.guess_language, to_words=lyrics_module.to_words)
 
         def transcribe_lyrics(vocals_path, mix_path, device, language=None, *, cross_check=True):
             heard = [TimedWord("き", 0.5, 0.6)]

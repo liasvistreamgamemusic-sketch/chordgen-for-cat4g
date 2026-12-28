@@ -539,7 +539,8 @@ def _analyze(
                 aligned = runner.run(
                     "lyrics",
                     lambda: lyrics_mod.align_lyrics(
-                        vocal_path, to_align, found.words, found.language, device, parts.sung_onsets),
+                        vocal_path, to_align, found.words, found.language, device, parts.sung_onsets,
+                        chosen.line_starts if chosen is not None else ()),
                     optional=True,
                     default=to_align,
                 )
@@ -577,6 +578,9 @@ def _analyze(
             extras=_jsonable(extras), sections=parts.sections, key_spans=key_spans,
         )
         if keep_session:
+            # 合わせ直しの手がかりには、行の時刻が確かな、合わせ終えた歌詞を使う
+            if transcript is not None and chosen is not None and result.lyrics:
+                transcript.words = _mod("lyrics").to_words(result.lyrics) or transcript.words
             _save_session(result, transcript, parts.sung_onsets, opts.bars_per_line,
                           stems.paths.get("vocals") if stems is not None else None)
         return result, runner
