@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from chordgen.cli import main
-from test_pipeline_fakes import FakeFetchError, app_home, audio_file, fakes, make_fakes  # noqa: F401
+from test_pipeline_fakes import BTC_ARGS, FakeFetchError, app_home, audio_file, fakes, make_fakes  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -45,7 +45,7 @@ def test_missing_lyrics_file(fakes, audio_file, tmp_path, capsys):
 
 
 def test_success(fakes, audio_file, app_home, capsys):
-    assert main([str(audio_file), "--device", "cpu", "--title", "テスト曲", "--artist", "私"]) == 0
+    assert main([str(audio_file), *BTC_ARGS, "--title", "テスト曲", "--artist", "私"]) == 0
     out, err = capsys.readouterr()
     path = app_home / "output" / "テスト曲.cat4g.json"
     assert path.exists()
@@ -61,11 +61,11 @@ def test_options_are_passed(fakes, audio_file, tmp_path, capsys):
     lyr.write_bytes("\ufeffそらに\r\nうかぶ\r\n".encode("utf-8"))  # BOM つき・CRLF
     out = tmp_path / "o.cat4g.json"
     code = main([str(audio_file), "--lyrics", str(lyr), "-o", str(out), "--chord-input", "no_drums",
-                 "--bass", "root_fix", "--no-snap", "--model", "btc", "--device", "cpu", "--language", "ja",
+                 "--bass", "root_fix", "--no-snap", *BTC_ARGS, "--model", "btc", "--language", "ja",
                  "--bars-per-line", "2", "--keep-work"])
     assert code == 0
     assert out.exists()
-    assert fakes.args_of("align_lyrics")[1] == "そらに\nうかぶ\n"
+    assert [ln.text for ln in fakes.args_of("align_lyrics")[1]] == ["そらに", "うかぶ"]
     assert fakes.args_of("align_lyrics")[3] == "ja"
     assert fakes.args_of("make_chord_input")[2] == "no_drums"
     assert fakes.args_of("apply_bass")[2] == "root_fix"
@@ -79,7 +79,7 @@ def test_options_are_passed(fakes, audio_file, tmp_path, capsys):
 
 def test_optional_failure_still_writes(fakes, audio_file, app_home, capsys):
     fakes.fail["estimate_key"] = RuntimeError("key boom")
-    assert main([str(audio_file), "--device", "cpu"]) == 0
+    assert main([str(audio_file), *BTC_ARGS]) == 0
     out, err = capsys.readouterr()
     assert "警告" in err and "キー推定" in err
     assert (app_home / "output" / "my song.cat4g.json").exists()
@@ -87,7 +87,7 @@ def test_optional_failure_still_writes(fakes, audio_file, app_home, capsys):
 
 def test_required_failure(fakes, audio_file, capsys):
     fakes.fail["detect_beats"] = RuntimeError("beat boom")
-    assert main([str(audio_file), "--device", "cpu"]) == 1
+    assert main([str(audio_file), *BTC_ARGS]) == 1
     err = capsys.readouterr().err
     assert "ビート検出で失敗しました" in err and "beat boom" in err
     assert "Traceback" not in err
@@ -95,13 +95,13 @@ def test_required_failure(fakes, audio_file, capsys):
 
 def test_verbose_prints_traceback(fakes, audio_file, capsys):
     fakes.fail["recognize_chords"] = RuntimeError("chord boom")
-    assert main([str(audio_file), "--device", "cpu", "-v"]) == 1
+    assert main([str(audio_file), *BTC_ARGS, "-v"]) == 1
     assert "Traceback" in capsys.readouterr().err
 
 
 def test_keyboard_interrupt(fakes, audio_file, capsys):
     fakes.fail["recognize_chords"] = KeyboardInterrupt()
-    assert main([str(audio_file), "--device", "cpu"]) == 130
+    assert main([str(audio_file), *BTC_ARGS]) == 130
     assert "中断" in capsys.readouterr().err
 
 
@@ -116,7 +116,7 @@ def test_fetch_error(fakes, capsys, code, exit_code):
 
 def test_url_success_and_progress_is_throttled(fakes, app_home, capsys):
     fakes.progress_events = [{"type": "progress", "percent": float(i)} for i in range(100)]
-    assert main(["https://example.com/v/1", "--device", "cpu"]) == 0
+    assert main(["https://example.com/v/1", *BTC_ARGS]) == 0
     err = capsys.readouterr().err
     lines = [ln for ln in err.splitlines() if "取得中" in ln]
     assert 1 <= len(lines) <= 11  # 10% ごと程度に間引く
@@ -131,7 +131,7 @@ def test_validation_error_lists_fields(fakes, audio_file, app_home, capsys):
         raise ValidationError("-1 is less than the minimum of 1", path=["song", "bpm"])
 
     sys.modules["chordgen.songformat"].write_document = bad_write
-    assert main([str(audio_file), "--device", "cpu"]) == 1
+    assert main([str(audio_file), *BTC_ARGS]) == 1
     err = capsys.readouterr().err
     assert "検証" in err and "$.song.bpm" in err and "minimum" in err
     assert not (app_home / "output" / "my song.cat4g.json").exists()
@@ -150,6 +150,6 @@ def test_validation_error_with_errors_list(fakes, audio_file, capsys):
                                        ValidationError("bad b", path=["song", "sections", 0, "b"])])
 
     sys.modules["chordgen.songformat"].write_document = bad_write
-    assert main([str(audio_file), "--device", "cpu"]) == 1
+    assert main([str(audio_file), *BTC_ARGS]) == 1
     err = capsys.readouterr().err
     assert "$.song.a: bad a" in err and "$.song.sections[0].b: bad b" in err

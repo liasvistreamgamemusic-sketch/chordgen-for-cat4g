@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from chordgen.cli import main
-from test_pipeline_fakes import FakeFetchError, app_home, audio_file, fakes, make_fakes  # noqa: F401
+from test_pipeline_fakes import BTC_ARGS, FakeFetchError, app_home, audio_file, fakes, make_fakes  # noqa: F401
 
 
 def _events(out: str) -> list[dict]:
@@ -19,7 +19,7 @@ def _events(out: str) -> list[dict]:
 
 
 def test_success_events(fakes, audio_file, app_home, capsys):
-    assert main([str(audio_file), "--device", "cpu", "--title", "テスト曲", "--progress-json"]) == 0
+    assert main([str(audio_file), *BTC_ARGS, "--title", "テスト曲", "--progress-json"]) == 0
     out, err = capsys.readouterr()
     events = _events(out)
     progress = [e for e in events if e["type"] == "progress"]
@@ -43,7 +43,7 @@ def test_library_prints_do_not_break_stdout(fakes, audio_file, app_home, capsys)
         return orig(*a, **kw)
 
     sys.modules["chordgen.chords"].recognize_chords = noisy
-    assert main([str(audio_file), "--device", "cpu", "--progress-json"]) == 0
+    assert main([str(audio_file), *BTC_ARGS, "--progress-json"]) == 0
     out, err = capsys.readouterr()
     _events(out)
     assert "library noise on stdout" in err
@@ -51,7 +51,7 @@ def test_library_prints_do_not_break_stdout(fakes, audio_file, app_home, capsys)
 
 def test_warning_event(fakes, audio_file, app_home, capsys):
     fakes.fail["estimate_key"] = RuntimeError("key boom")
-    assert main([str(audio_file), "--device", "cpu", "--progress-json"]) == 0
+    assert main([str(audio_file), *BTC_ARGS, "--progress-json"]) == 0
     events = _events(capsys.readouterr().out)
     warnings = [e for e in events if e["type"] == "warning"]
     assert len(warnings) == 1 and "キー推定" in warnings[0]["message"] and "key boom" in warnings[0]["message"]
@@ -61,7 +61,7 @@ def test_warning_event(fakes, audio_file, app_home, capsys):
 
 def test_required_failure_event(fakes, audio_file, capsys):
     fakes.fail["detect_beats"] = RuntimeError("beat boom")
-    assert main([str(audio_file), "--device", "cpu", "--progress-json"]) == 1
+    assert main([str(audio_file), *BTC_ARGS, "--progress-json"]) == 1
     out, err = capsys.readouterr()
     events = _events(out)
     assert events[-1] == {"type": "error", "code": "STAGE_FAILED",
@@ -73,7 +73,7 @@ def test_required_failure_event(fakes, audio_file, capsys):
 @pytest.mark.parametrize(("code", "exit_code"), [("ENGINE_OUTDATED", 1), ("ABORTED", 130)])
 def test_fetch_error_event(fakes, capsys, code, exit_code):
     fakes.fail["fetch_audio"] = FakeFetchError(code, "取得できませんでした（テスト）", exit_code=exit_code)
-    assert main(["https://example.com/v/1", "--device", "cpu", "--progress-json"]) == exit_code
+    assert main(["https://example.com/v/1", *BTC_ARGS, "--progress-json"]) == exit_code
     ev = _events(capsys.readouterr().out)[-1]
     assert (ev["type"], ev["code"], ev["stage"], ev["exitCode"]) == ("error", code, "fetch", exit_code)
     assert "取得できませんでした（テスト）" in ev["message"]
@@ -87,7 +87,7 @@ def test_validation_error_event(fakes, audio_file, capsys):
         raise ValidationError("-1 is less than the minimum of 1", path=["song", "bpm"])
 
     sys.modules["chordgen.songformat"].write_document = bad_write
-    assert main([str(audio_file), "--device", "cpu", "--progress-json"]) == 1
+    assert main([str(audio_file), *BTC_ARGS, "--progress-json"]) == 1
     ev = _events(capsys.readouterr().out)[-1]
     assert (ev["code"], ev["stage"], ev["exitCode"]) == ("VALIDATION_FAILED", "write", 1)
     assert "検証" in ev["message"] and "$.song.bpm" in ev["message"]
@@ -107,18 +107,18 @@ def test_usage_errors(fakes, tmp_path, audio_file, capsys):
 
 def test_interrupt_event(fakes, audio_file, capsys):
     fakes.fail["recognize_chords"] = KeyboardInterrupt()
-    assert main([str(audio_file), "--device", "cpu", "--progress-json"]) == 130
+    assert main([str(audio_file), *BTC_ARGS, "--progress-json"]) == 130
     ev = _events(capsys.readouterr().out)[-1]
     assert (ev["code"], ev["exitCode"]) == ("INTERRUPTED", 130)
 
 
 def test_without_flag_stdout_is_unchanged(fakes, audio_file, app_home, capsys):
-    assert main([str(audio_file), "--device", "cpu"]) == 0
+    assert main([str(audio_file), *BTC_ARGS]) == 0
     out = capsys.readouterr().out
     assert len(out.strip().splitlines()) == 1 and "書き出しました" in out
 
 
 def test_work_dir_option(fakes, audio_file, tmp_path, app_home, capsys):
     work = tmp_path / "w"
-    assert main([str(audio_file), "--device", "cpu", "--bass", "root_fix", f"--work-dir={work}", "--keep-work"]) == 0
+    assert main([str(audio_file), *BTC_ARGS, "--bass", "root_fix", f"--work-dir={work}", "--keep-work"]) == 0
     assert fakes.args_of("separate")[1].is_relative_to(work)

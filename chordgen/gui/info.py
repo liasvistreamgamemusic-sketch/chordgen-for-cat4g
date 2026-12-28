@@ -17,6 +17,7 @@ from chordgen.pipeline import (
     DEFAULT_BARS_PER_LINE,
     DEFAULT_BASS_MODE,
     DEFAULT_CHORD_INPUT,
+    DEFAULT_AUTO_LYRICS,
     DEFAULT_CHORD_MODEL,
     DEFAULT_SNAP,
     MAX_BARS_PER_LINE,
@@ -39,7 +40,8 @@ BASS_CHOICES = {
     "slash": ("分数コードにする", "ベースの音がルートと違えば、C/E のような分数コードにします。音源の分離が要ります。"),
 }
 MODEL_CHOICES = {
-    "chordmini": ("ChordMini（BTC・CL full）", "ChordMini で学習し直した BTC。既定です。"),
+    "tsumugi": ("Tsumugi-Chords", "拍・キー・コードを、曲全体を見てまとめて解析します。分数コードやテンションも出ます。既定です。"),
+    "chordmini": ("ChordMini（BTC・CL full）", "ChordMini で学習し直した BTC。前の版の既定です。"),
     "btc": ("元の BTC（比較用）", "BTC-ISMIR19 の元の重み。比べるときに使います。"),
 }
 
@@ -79,6 +81,7 @@ def static_info() -> dict[str, Any]:
             "barsPerLine": DEFAULT_BARS_PER_LINE,
             "language": None,
             "keepWork": False,
+            "autoLyrics": DEFAULT_AUTO_LYRICS,
         },
         "choices": {
             "chordInput": _choices(CHORD_INPUT_CHOICES, CHORD_INPUT_MODES),

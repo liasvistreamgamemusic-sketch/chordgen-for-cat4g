@@ -156,14 +156,14 @@ def test_info(gui):
     assert d["version"]
     assert d["device"] == {"kind": "cuda", "name": "Test GPU", "torchAvailable": True}
     assert d["mediaDlAvailable"] is True  # 偽のジョブのときは URL も試せる
-    assert d["defaults"] == {"chordInput": "original", "bass": "off", "snap": True, "model": "chordmini",
-                             "barsPerLine": 4, "language": None, "keepWork": False}
+    assert d["defaults"] == {"chordInput": "original", "bass": "off", "snap": True, "model": "tsumugi",
+                             "barsPerLine": 4, "language": None, "keepWork": False, "autoLyrics": True}
     assert [c["value"] for c in d["choices"]["chordInput"]] == ["original", "no_drums", "no_drums_vocals", "boost_other"]
     assert [c["value"] for c in d["choices"]["bass"]] == ["off", "root_fix", "slash"]
-    assert [c["value"] for c in d["choices"]["model"]] == ["chordmini", "btc"]
+    assert [c["value"] for c in d["choices"]["model"]] == ["tsumugi", "chordmini", "btc"]
     assert all(c["label"] and c["description"] for c in d["choices"]["bass"])
-    assert [s["stage"] for s in d["stages"]] == ["fetch", "probe", "separate", "beats", "chords", "key", "snap",
-                                                  "bass", "lyrics", "write"]
+    assert [s["stage"] for s in d["stages"]] == ["fetch", "probe", "separate", "leadsheet", "beats", "chords",
+                                                  "key", "snap", "bass", "sections", "transcribe", "lyrics", "write"]
     assert d["limits"]["maxUploadBytes"] >= 1 << 30
 
 
@@ -183,14 +183,16 @@ def test_device_unknown_until_probed():
 
 def test_url_job_completes(gui, app_home):
     r = gui.client.post("/api/jobs", data={"url": "https://example.com/warn", "title": "題名", "artist": "人",
-                                           "snap": "false", "bass": "slash", "barsPerLine": "2", "language": "ja"})
+                                           "snap": "false", "bass": "slash", "barsPerLine": "2", "language": "ja",
+                                           "model": "chordmini", "autoLyrics": "false"})
     assert r.status_code == 201, r.text
     job_id = r.json()["id"]
     d = gui.wait(job_id)
     assert d["status"] == "done", d
     assert d["sourceKind"] == "url" and d["sourceName"] == "https://example.com/warn"
     assert d["options"] == {"chordInput": "original", "bass": "slash", "snap": False, "model": "chordmini",
-                            "language": "ja", "barsPerLine": 2, "keepWork": False, "hasLyrics": False}
+                            "language": "ja", "barsPerLine": 2, "keepWork": False, "hasLyrics": False,
+                            "autoLyrics": False}
     assert d["outputName"] == "題名.cat4g.json" and d["title"] == "題名" and d["artist"] == "人"
     assert d["createdAt"].endswith("Z") and d["startedAt"] and d["finishedAt"]
     assert any(e["type"] == "warning" for e in d["events"])
@@ -468,3 +470,67 @@ def test_unknown_api_path(gui):
 ])
 def test_upload_name(given, expected):
     assert upload_name(given) == expected
+
+
+# ---- 再生と歌詞の合わせ直し ----
+
+
+def _finished(gui, **data) -> dict:
+    r = gui.client.post("/api/jobs", data={"url": "https://example.com/ok", "title": "控えの曲", **data})
+    assert r.status_code == 201, r.text
+    return gui.wait(r.json()["id"])
+
+
+def _song_id(gui, name: str) -> str | None:
+    return gui.client.get(f"/api/outputs/{name}").json()["song"]["extensions"].get("analyzer.session")
+
+
+def test_song_playback_and_realign(gui, app_home):
+    job = _finished(gui)
+    assert (job["kind"], job["songId"]) == ("analyze", None)
+    name = job["outputName"]
+    song_id = _song_id(gui, name)
+    song = gui.client.get(f"/api/songs/{song_id}").json()
+    assert song["hasAudio"] and song["canAlign"] and song["lyrics"]
+
+    r = gui.client.get(f"/api/songs/{song_id}/audio", headers={"Range": "bytes=0-3"})
+    assert (r.status_code, r.content, r.headers["content-type"]) == (206, b"fLaC", "audio/flac")
+
+    new = "\n".join("なおした" + line for line in song["lyrics"].splitlines())
+    r = gui.client.post(f"/api/songs/{song_id}/lyrics", json={"lyrics": new, "outputName": name})
+    assert r.status_code == 201, r.text
+    d = gui.wait(r.json()["id"])
+    assert (d["status"], d["kind"], d["songId"], d["outputName"]) == ("done", "realign", song_id, name)
+    assert [s["stage"] for s in d["stages"]] == ["lyrics", "write"]
+    assert "なおした" in gui.client.get(f"/api/songs/{song_id}").json()["lyrics"]
+    doc = gui.client.get(f"/api/outputs/{name}").json()
+    assert any("なおした" in ln["lyrics"] for s in doc["song"]["sections"] for ln in s["lines"])
+
+    assert gui.client.delete(f"/api/outputs/{name}").status_code == 200
+    assert gui.client.get(f"/api/songs/{song_id}").status_code == 404  # 結果を消すと控えも消える
+
+
+def test_realign_errors(gui):
+    name = _finished(gui)["outputName"]
+    other = _finished(gui, title="別の曲")["outputName"]
+    song_id = _song_id(gui, name)
+    url = f"/api/songs/{song_id}/lyrics"
+
+    def code(body, path=url):
+        r = gui.client.post(path, json=body)
+        return r.status_code, r.json()["error"]["code"]
+
+    assert code({"lyrics": " \n", "outputName": name}) == (400, "EMPTY_LYRICS")
+    assert code({"lyrics": "あ" * 1_000_000, "outputName": name}) == (400, "LYRICS_TOO_LONG")
+    assert code({"lyrics": "あ", "outputName": "../x.cat4g.json"}) == (400, "BAD_NAME")
+    assert code({"lyrics": "あ", "outputName": other}) == (400, "CANNOT_ALIGN")  # 別の曲を上書きしない
+    assert code([]) == (400, "BAD_BODY")
+    assert gui.client.get("/api/songs/0123456789ab").status_code == 404
+    assert gui.client.get("/api/songs/..%2Fx/audio").status_code == 404
+
+
+def test_song_api_requires_token(gui):
+    song_id = _song_id(gui, _finished(gui)["outputName"])
+    bare = _bare(gui)
+    assert bare.get(f"/api/songs/{song_id}/audio").status_code == 403
+    assert bare.post(f"/api/songs/{song_id}/lyrics", json={"lyrics": "あ", "outputName": "x"}).status_code == 403

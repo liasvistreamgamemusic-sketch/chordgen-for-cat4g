@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from chordgen.pipeline import PipelineOptions, run
-from test_pipeline_fakes import app_home, make_fakes  # noqa: F401
+from test_pipeline_fakes import BTC_ONLY, app_home, make_fakes  # noqa: F401
 
 REAL = ("songformat", "postprocess", "audio_io")
 
@@ -62,7 +62,7 @@ def _chords(doc):
 
 
 def test_without_lyrics(real_fakes, sine_wav, app_home):
-    out = run(sine_wav, options=PipelineOptions(device="cpu"))
+    out = run(sine_wav, options=PipelineOptions(**BTC_ONLY))
     assert out == app_home / "output" / "自作のテスト音.cat4g.json"
     doc = _validate(out)
     song = doc["song"]
@@ -79,7 +79,7 @@ def test_without_lyrics(real_fakes, sine_wav, app_home):
 
 def test_with_lyrics(real_fakes, sine_wav):
     out = run(sine_wav, lyrics_text="そらにうかぶ\nしろいくも", title="題", artist="私",
-              options=PipelineOptions(device="cpu"))
+              options=PipelineOptions(**BTC_ONLY))
     doc = _validate(out)
     lyrics = [ln["lyrics"] for s in doc["song"]["sections"] for ln in s["lines"]]
     assert "そらにうかぶ" in lyrics and "しろいくも" in lyrics
@@ -88,7 +88,7 @@ def test_with_lyrics(real_fakes, sine_wav):
 
 def test_lyrics_alignment_failure_still_valid(real_fakes, sine_wav):
     real_fakes.fail["align_lyrics"] = RuntimeError("whisper boom")
-    out = run(sine_wav, lyrics_text="そらにうかぶ\nしろいくも", options=PipelineOptions(device="cpu"))
+    out = run(sine_wav, lyrics_text="そらにうかぶ\nしろいくも", options=PipelineOptions(**BTC_ONLY))
     doc = _validate(out)
     lyrics = [ln["lyrics"] for s in doc["song"]["sections"] for ln in s["lines"]]
     assert "そらにうかぶ" in lyrics
@@ -112,7 +112,7 @@ def test_key_failure_and_url_still_valid(real_fakes):
 
     sys.modules["chordgen.fetch"].fetch_audio = fetch_audio
     url = "https://example.com/watch?v=abc"
-    out = run(url, options=PipelineOptions(device="cpu"))
+    out = run(url, options=PipelineOptions(**BTC_ONLY))
     doc = _validate(out)
     song = doc["song"]
     assert song["title"] == "Fake/Song"

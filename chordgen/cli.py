@@ -91,21 +91,26 @@ def build_parser() -> argparse.ArgumentParser:
     p._optionals.title = "オプション"
     p.add_argument("-h", "--help", action="help", help="このヘルプを表示して終わります")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}", help="版を表示して終わります")
-    p.add_argument("source", metavar="音源", help="音源ファイルのパスか URL（URL は media-dl で取得します）")
+    p.add_argument("source", metavar="音源", nargs="?", help="音源ファイルのパスか URL（URL は media-dl で取得します）")
     p.add_argument("--lyrics", metavar="歌詞.txt", type=Path,
-                   help="歌詞のテキストファイル（UTF-8。BOM つきも可）。あればコードを歌詞の位置に置きます")
+                   help="歌詞のテキストファイル（UTF-8。BOM つきも可）。なければ音源から聞き取ります")
+    p.add_argument("--no-auto-lyrics", action="store_true", help="歌詞のファイルがないとき、音源から聞き取らない")
+    p.add_argument("--realign", metavar="番号", help="解析済みの曲の歌詞を --lyrics に差し替えて合わせ直し、"
+                                                   "-o のファイルを書き直す（画面用。番号は文書の analyzer.session）")
+    p.add_argument("--keep-session", action="store_true",
+                   help="画面での再生と、歌詞の合わせ直しのための控えを work フォルダに残す")
     p.add_argument("--title", metavar="題名", help="題名（なければ URL の情報、音源のタグ、ファイル名の順に使います）")
     p.add_argument("--artist", metavar="名前", help="アーティスト")
     p.add_argument("-o", "--output", metavar="出力先", type=Path,
                    help="出力するファイルかフォルダ（既定は output フォルダの <題名>.cat4g.json。"
                         "同名があれば連番をつけます。ファイルを指定したときは上書きします）")
     p.add_argument("--chord-input", choices=CHORD_INPUT_MODES, default=DEFAULT_CHORD_INPUT,
-                   help="コード認識に入れる音。" + choices_help(_CHORD_INPUT_HELP, DEFAULT_CHORD_INPUT))
+                   help="コード認識に入れる音（tsumugi では使いません）。" + choices_help(_CHORD_INPUT_HELP, DEFAULT_CHORD_INPUT))
     p.add_argument("--bass", choices=BASS_MODES, default=DEFAULT_BASS_MODE,
-                   help="ベースの認識結果の使い方。" + choices_help(_BASS_HELP, DEFAULT_BASS_MODE))
-    p.add_argument("--no-snap", action="store_true", help="コードの切り替えを拍にそろえない")
+                   help="ベースの認識結果の使い方（tsumugi では使いません）。" + choices_help(_BASS_HELP, DEFAULT_BASS_MODE))
+    p.add_argument("--no-snap", action="store_true", help="コードの切り替えを拍にそろえない（tsumugi では使いません）")
     p.add_argument("--model", choices=CHORD_MODELS, default=DEFAULT_CHORD_MODEL,
-                   help=f"コード認識のモデル。chordmini=ChordMini の BTC（CL full）、btc=元の BTC（比較用）（既定 {DEFAULT_CHORD_MODEL}）")
+                   help=f"コード認識のモデル。tsumugi=Tsumugi-Chords（拍・キー・区間も同時に解析）、chordmini=ChordMini の BTC（CL full）、btc=元の BTC（比較用）（既定 {DEFAULT_CHORD_MODEL}）")
     p.add_argument("--device", choices=("cuda", "cpu"), help="推論に使うデバイス（既定は GPU があれば cuda）")
     p.add_argument("--language", metavar="言語", help="歌詞の言語（例 ja。既定は自動判定）")
     p.add_argument("--bars-per-line", metavar="小節数", type=_bars_per_line, default=DEFAULT_BARS_PER_LINE,
@@ -380,6 +385,10 @@ def _main(args: argparse.Namespace, parser: argparse.ArgumentParser, out: _JsonE
         except OSError as e:
             return _usage_error(out, "LYRICS_UNREADABLE", f"歌詞のファイルを読めません: {args.lyrics}（{e}）")
 
+    if args.realign is not None:
+        return _realign(args, lyrics_text, out)
+    if args.source is None:
+        return _usage_error(out, "NO_SOURCE", "引数の誤り: 音源のファイルか URL を指定してください")
     try:
         pipeline.classify_source(args.source)
     except FileNotFoundError as e:
@@ -392,6 +401,7 @@ def _main(args: argparse.Namespace, parser: argparse.ArgumentParser, out: _JsonE
         snap=not args.no_snap,
         chord_model=args.model,
         lyrics_language=args.language,
+        auto_lyrics=not args.no_auto_lyrics,
         keep_work=args.keep_work,
         bars_per_line=args.bars_per_line,
         work_dir=args.work_dir,
@@ -417,6 +427,7 @@ def _main(args: argparse.Namespace, parser: argparse.ArgumentParser, out: _JsonE
             artist=args.artist,
             options=options,
             on_progress=on_progress,
+            keep_session=args.keep_session,
         )
     except KeyboardInterrupt:
         raise
@@ -425,6 +436,33 @@ def _main(args: argparse.Namespace, parser: argparse.ArgumentParser, out: _JsonE
 
     if args.verbose:
         _err(f"合計 {time.perf_counter() - t0:.1f} 秒")
+    return _report_done(out_path, out)
+
+
+def _realign(args: argparse.Namespace, lyrics_text: str | None, out: _JsonEmitter) -> int:
+    from chordgen import pipeline
+    from chordgen.sessions import SessionNotFound
+
+    if not lyrics_text or not lyrics_text.strip() or args.output is None:
+        return _usage_error(out, "USAGE", "--realign には --lyrics と -o が要ります（歌詞は空にできません）")
+    printer = _ProgressPrinter(sys.stderr, args.verbose)
+
+    def on_progress(ev: ProgressEvent) -> None:
+        printer(ev)
+        out.progress(ev)
+
+    try:
+        path = pipeline.realign(args.realign, lyrics_text, args.output, device=args.device, on_progress=on_progress)
+    except SessionNotFound:
+        return _usage_error(out, "SONG_NOT_FOUND", "この曲の控えがありません。もう一度解析してください")
+    except KeyboardInterrupt:
+        raise
+    except Exception as e:
+        return _report_failure(e, args.verbose, out)
+    return _report_done(path, out)
+
+
+def _report_done(out_path: Path, out: _JsonEmitter) -> int:
     path = out_path.resolve()
     # --progress-json のときは標準出力を標準エラーに向けてあるので、この行は標準エラーに出る
     print(f"{path} に書き出しました。cat4g の読み込みでこのファイルを開いてください。", flush=True)

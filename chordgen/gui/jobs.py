@@ -25,12 +25,16 @@ from pathlib import Path
 from typing import Any, Callable
 
 from chordgen.pipeline import (
+    DEFAULT_AUTO_LYRICS,
     DEFAULT_BARS_PER_LINE,
     DEFAULT_BASS_MODE,
     DEFAULT_CHORD_INPUT,
     DEFAULT_CHORD_MODEL,
     DEFAULT_SNAP,
+    REALIGN_STAGES,
     STAGE_LABELS,
+    PipelineOptions,
+    plan_stages,
 )
 from chordgen.proc import kill_tree, new_group_kwargs
 
@@ -105,6 +109,7 @@ class JobOptions:
     bars_per_line: int = DEFAULT_BARS_PER_LINE
     keep_work: bool = False
     has_lyrics: bool = False
+    auto_lyrics: bool = DEFAULT_AUTO_LYRICS
 
     def to_api(self) -> dict[str, Any]:
         return {
@@ -116,6 +121,7 @@ class JobOptions:
             "barsPerLine": self.bars_per_line,
             "keepWork": self.keep_work,
             "hasLyrics": self.has_lyrics,
+            "autoLyrics": self.auto_lyrics,
         }
 
     @classmethod
@@ -132,7 +138,16 @@ class JobOptions:
             pass
         o.keep_work = bool(d.get("keepWork", False))
         o.has_lyrics = bool(d.get("hasLyrics", False))
+        o.auto_lyrics = bool(d.get("autoLyrics", False))  # この項目がない古い記録では、聞き取りをしていない
         return o
+
+    def to_pipeline(self) -> PipelineOptions:
+        return PipelineOptions(
+            chord_input=self.chord_input,  # type: ignore[arg-type]
+            bass_mode=self.bass,  # type: ignore[arg-type]
+            snap=self.snap, chord_model=self.model, auto_lyrics=self.auto_lyrics,
+            lyrics_language=self.language, bars_per_line=self.bars_per_line,
+        )
 
 
 @dataclass
@@ -160,7 +175,21 @@ class Job:
     entries: list[tuple[int, str, dict[str, Any]]] = field(default_factory=list)
     log_count: int = 0
     proc: subprocess.Popen | None = None
+    song_id: str | None = None  # 合わせ直しのジョブが対象にする曲の控え（chordgen.sessions）
     cancel_requested: threading.Event = field(default_factory=threading.Event)
+
+    @property
+    def kind(self) -> str:
+        return "realign" if self.song_id else "analyze"
+
+    def stages(self) -> list[dict[str, str]]:
+        """このジョブで走る段。"""
+        if self.song_id:
+            names = REALIGN_STAGES
+        else:
+            names = [*plan_stages(self.options.to_pipeline(), is_url=self.source_kind == "url",
+                                  has_lyrics=self.options.has_lyrics), "write"]
+        return [{"stage": n, "label": STAGE_LABELS[n]} for n in names]
 
     @property
     def terminal(self) -> bool:
@@ -169,6 +198,9 @@ class Job:
     def to_api(self, queue_position: int | None = None) -> dict[str, Any]:
         return {
             "id": self.id,
+            "kind": self.kind,
+            "songId": self.song_id,
+            "stages": self.stages(),
             "status": self.status,
             "sourceName": self.source_name,
             "sourceKind": self.source_kind,
@@ -536,6 +568,7 @@ class JobManager:
             finished_at=rec.get("finishedAt"),
             current_stage=rec.get("currentStage") if isinstance(rec.get("currentStage"), dict) else None,
             output_name=rec.get("outputName"),
+            song_id=rec.get("songId") if isinstance(rec.get("songId"), str) else None,
             error=rec.get("error") if isinstance(rec.get("error"), dict) else None,
             upload_dir=self.upload_dir(rec["id"]),
             work_dir=self.job_work_dir(rec["id"]),
@@ -592,8 +625,12 @@ class JobManager:
 
     def cli_args(self, job: Job) -> list[str]:
         o = job.options
+        if job.song_id:
+            return ["--progress-json", f"--realign={job.song_id}", f"--lyrics={job.lyrics_path}",
+                    f"--output={job.output_path}"]
         args = [
             "--progress-json",
+            "--keep-session",
             "--chord-input", o.chord_input,
             "--bass", o.bass,
             "--model", o.model,
@@ -603,6 +640,8 @@ class JobManager:
             args.append(f"--work-dir={job.work_dir}")
         if not o.snap:
             args.append("--no-snap")
+        if not o.auto_lyrics:
+            args.append("--no-auto-lyrics")
         if o.language:
             args.append(f"--language={o.language}")
         # 「-」で始まる題名もオプションと取り違えないよう、= でつなぐ

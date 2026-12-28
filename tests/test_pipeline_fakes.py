@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from chordgen import lyrics as lyrics_module
 from chordgen.types import (
     AlignedLine,
     AudioInfo,
@@ -21,13 +22,20 @@ from chordgen.types import (
     ChordSegment,
     FetchResult,
     KeyEstimate,
+    KeySpan,
+    LeadSheet,
+    SongParts,
+    SongSection,
     Stems,
+    TimedWord,
     TrackMeta,
+    Transcript,
 )
 
-STAGE_MODULES = (
-    "audio_io", "fetch", "separation", "beats", "chords", "key", "postprocess", "bass", "lyrics", "songformat",
-)
+# 拍・コードを段ごとに解析する BTC 系の流れ（歌詞の聞き取りはしない）を試すときの条件
+BTC_ONLY = {"device": "cpu", "chord_model": "chordmini", "auto_lyrics": False}
+BTC_ARGS = ["--device", "cpu", "--model", "chordmini", "--no-auto-lyrics"]
+HEARD_LINES = ("きこえた", "うた")
 
 
 class FakeFetchError(Exception):
@@ -165,12 +173,33 @@ class FakeStages:
 
         mod("bass", detect_bass=detect_bass)
 
-        def align_lyrics(audio_path, lyrics_text, device, language=None):
-            f._hit("align_lyrics", audio_path, lyrics_text, device, language)
-            lines = [ln for ln in lyrics_text.splitlines() if ln.strip()]
-            return [AlignedLine(ln, [float(i) for i in range(len(ln))]) for ln in lines]
+        def align_lyrics(vocals_path, lines, heard, language, device, onsets=()):
+            f._hit("align_lyrics", vocals_path, lines, heard, language, device, onsets)
+            return [AlignedLine(ln.text, [float(i) for i in range(len(ln.text))], ln.uncertain) for ln in lines]
 
-        mod("lyrics", align_lyrics=align_lyrics)
+        mod("lyrics", align_lyrics=align_lyrics, plain_lines=lyrics_module.plain_lines,
+            guess_language=lyrics_module.guess_language)
+
+        def transcribe_lyrics(vocals_path, mix_path, device, language=None, *, cross_check=True):
+            f._hit("transcribe_lyrics", vocals_path, mix_path, device, language, cross_check)
+            return Transcript(lines=[AlignedLine(t, [0.5] * len(t), [(0, 1)]) for t in HEARD_LINES],
+                              words=[TimedWord("き", 0.5, 0.6)], language=language or "ja")
+
+        mod("transcribe", transcribe_lyrics=transcribe_lyrics)
+
+        def analyze_lead_sheet(audio_path, device):
+            f._hit("analyze_lead_sheet", audio_path, device)
+            key = KeyEstimate("C", "major", 0.9)
+            chords = [ChordSegment(0.0, 4.0, "C:maj/3", 0.9, symbol="C/E"),
+                      ChordSegment(4.0, 8.0, "G:7(b9)", 0.4, {"alternative": "Em"}, symbol="G7(b9)")]
+            return LeadSheet(beats=BeatGrid([i * 0.5 for i in range(16)], [0, 4, 8, 12], 120.0, 4), key=key,
+                             chords=chords, key_spans=[KeySpan(0.0, 8.0, key)])
+
+        def analyze_parts(audio_path, device):
+            f._hit("analyze_parts", audio_path, device)
+            return SongParts([SongSection(0.0, 4.0, "intro"), SongSection(4.0, 8.0, "chorus")], [0.5, 1.0])
+
+        mod("leadsheet", analyze_lead_sheet=analyze_lead_sheet, analyze_parts=analyze_parts)
 
         def build_document(result, *, bars_per_line=4):
             f._hit("build_document", result, bars_per_line)

@@ -25,23 +25,29 @@ from chordgen.types import (
     AnalysisResult,
     BassMode,
     ChordInputMode,
+    KeySpan,
+    SongParts,
     TrackMeta,
+    Transcript,
 )
 
 logger = logging.getLogger(__name__)
 
 # ---- 既定値（ここだけで決める）----------------------------------------------
-# 効果がまだ確かめられていない処理（分離した音をコード認識に使う、ベースで補正する）は切り、
-# 拍にそろえる処理だけ入れる。要件「進め方 4」の比較の結果で、ここを書き換えて既定を変える。
+# コードの既定は、曲全体を見て拍・キー・コードをまとめて解析する Tsumugi-Chords（chordgen.leadsheet）。
+# chord_input・bass・snap は BTC 系のモデル（chordmini・btc）だけに効く。効果がまだ確かめられて
+# いない処理（分離した音をコード認識に使う、ベースで補正する）は切り、拍にそろえる処理だけ入れる。
 DEFAULT_CHORD_INPUT: ChordInputMode = "original"
 DEFAULT_BASS_MODE: BassMode = "off"
 DEFAULT_SNAP = True
-DEFAULT_CHORD_MODEL = "chordmini"
+DEFAULT_CHORD_MODEL = "tsumugi"
+DEFAULT_AUTO_LYRICS = True
 DEFAULT_BARS_PER_LINE = 4
 
 CHORD_INPUT_MODES: tuple[str, ...] = get_args(ChordInputMode)
 BASS_MODES: tuple[str, ...] = get_args(BassMode)
-CHORD_MODELS = ("chordmini", "btc")
+WHOLE_SONG_MODEL = "tsumugi"  # 拍・キー・コードを 1 つの段で解析するモデル
+CHORD_MODELS = (WHOLE_SONG_MODEL, "chordmini", "btc")
 MAX_BARS_PER_LINE = 64  # 仕様書 14 章の measures の上限
 
 # 段の名前と表示名（進捗の表示に使う）
@@ -49,11 +55,14 @@ STAGE_LABELS = {
     "fetch": "音源の取得",
     "probe": "音源の読み込み",
     "separate": "音源の分離",
+    "leadsheet": "コード・拍・キーの解析",
     "beats": "ビート検出",
     "chords": "コード認識",
     "key": "キー推定",
     "snap": "拍にそろえる",
     "bass": "ベースで補正",
+    "sections": "区間分け",
+    "transcribe": "歌詞の聞き取り",
     "lyrics": "歌詞の位置合わせ",
     "write": "書き出し",
 }
@@ -68,15 +77,25 @@ class PipelineOptions:
     bass_mode: BassMode = DEFAULT_BASS_MODE
     snap: bool = DEFAULT_SNAP
     chord_model: str = DEFAULT_CHORD_MODEL
-    # None は「必要なときだけ」（chord_input が original 以外、bass_mode が off 以外、歌詞があるとき）
+    auto_lyrics: bool = DEFAULT_AUTO_LYRICS  # 歌詞が渡されなければ、音源から聞き取る
+    # None は「必要なときだけ」（chord_input が original 以外、bass_mode が off 以外、歌詞を扱うとき）
     separate: bool | None = None
     lyrics_language: str | None = None
     work_dir: Path | None = None  # 作業フォルダの親。None は paths.work_dir()
     keep_work: bool = False  # False なら解析の後に作業フォルダを消す
     bars_per_line: int = DEFAULT_BARS_PER_LINE
 
+    @property
+    def whole_song(self) -> bool:
+        return self.chord_model == WHOLE_SONG_MODEL
+
+    def wants_lyrics(self, *, has_lyrics: bool) -> bool:
+        return has_lyrics or self.auto_lyrics
+
     def validate(self) -> None:
         """組み合わせの誤りを解析を始める前に弾く。"""
+        if self.chord_model not in CHORD_MODELS:
+            raise ValueError(f"chord_model が不正です: {self.chord_model!r}")
         if self.chord_input not in CHORD_INPUT_MODES:
             raise ValueError(f"chord_input が不正です: {self.chord_input!r}")
         if self.bass_mode not in BASS_MODES:
@@ -91,7 +110,9 @@ class PipelineOptions:
     def needs_separation(self, *, has_lyrics: bool) -> bool:
         if self.separate is not None:
             return self.separate
-        return self.chord_input != "original" or self.bass_mode != "off" or has_lyrics
+        if self.wants_lyrics(has_lyrics=has_lyrics):
+            return True
+        return not self.whole_song and (self.chord_input != "original" or self.bass_mode != "off")
 
 
 @dataclass
@@ -184,10 +205,12 @@ class _StageRunner:
             root.removeHandler(collect)
             label = STAGE_LABELS.get(stage, stage)
             for w in caught:
-                # ライブラリの後始末の漏れ（unclosed file など）は利用者に関係がないので出さない
-                if issubclass(w.category, ResourceWarning):
+                # ライブラリの後始末の漏れ（unclosed file など）と、開発者向けの廃止の予告は、利用者に関係がない
+                if issubclass(w.category, (ResourceWarning, DeprecationWarning, FutureWarning)):
                     continue
                 text = str(w.message)
+                if f"{label}: {text}" in self.warnings:
+                    continue
                 if text not in collect.messages:
                     logger.warning("%s: %s", label, text)
                 self.warnings.append(f"{label}: {text}")
@@ -295,12 +318,6 @@ def _job_dir_name(display_name: str | None, key: str) -> str:
     return f"{safe_filename(display_name, max_len=60, fallback='audio')}-{digest}"
 
 
-def _plain_lines(lyrics_text: str) -> list[AlignedLine]:
-    """位置合わせに失敗したときの歌詞（時刻なし）。歌詞が消えないよう、文字だけは残す。"""
-    lines = [ln.rstrip() for ln in lyrics_text.splitlines()]
-    return [AlignedLine(text=ln, char_times=[None] * len(ln)) for ln in lines if ln.strip()]
-
-
 def _jsonable(value: Any) -> Any:
     if isinstance(value, Path):
         return str(value)
@@ -317,13 +334,16 @@ def plan_stages(options: PipelineOptions, *, is_url: bool, has_lyrics: bool) -> 
     stages.append("probe")
     if options.needs_separation(has_lyrics=has_lyrics):
         stages.append("separate")
-    stages += ["beats", "chords", "key"]
-    if options.snap:
-        stages.append("snap")
-    if options.bass_mode != "off":
-        stages.append("bass")
-    if has_lyrics:
-        stages.append("lyrics")
+    if options.whole_song:
+        stages += ["leadsheet", "sections"]
+    else:
+        stages += ["beats", "chords", "key"]
+        if options.snap:
+            stages.append("snap")
+        if options.bass_mode != "off":
+            stages.append("bass")
+    if options.wants_lyrics(has_lyrics=has_lyrics):
+        stages += ["transcribe", "lyrics"]
     return stages
 
 
@@ -338,8 +358,8 @@ def analyze(
 ) -> AnalysisResult:
     """音源（ファイルか URL）を解析する。要件「処理の流れ」の 1〜7。
 
-    必須の段（音源の取得・読み込み、ビート、コード認識）が失敗したら StageError。
-    任意の段（キー推定、ベース、歌詞の位置合わせ）が失敗したら警告してその段だけ飛ばす。
+    必須の段（音源の取得・読み込み、拍とコード）が失敗したら StageError。
+    任意の段（キー推定、区間分け、ベース、歌詞）が失敗したら警告してその段だけ飛ばす。
     """
     return _analyze(source, lyrics_text=lyrics_text, title=title, artist=artist,
                     options=options, on_progress=on_progress, extra_stages=())[0]
@@ -354,6 +374,7 @@ def _analyze(
     options: PipelineOptions | None,
     on_progress: ProgressCallback | None,
     extra_stages: tuple[str, ...],
+    keep_session: bool = False,
 ) -> tuple[AnalysisResult, _StageRunner]:
     from chordgen import APP_NAME, __version__
 
@@ -416,59 +437,83 @@ def _analyze(
         if do_separate:
             # コード認識に分離した音を使うときは必須（黙って原音に戻すと比較の条件が変わる）。
             # ベース・歌詞のためだけなら任意（失敗したらベースを飛ばし、歌詞は原音で合わせる）。
-            needed = opts.chord_input != "original"
+            use_stems = not opts.whole_song and opts.chord_input != "original"
 
             def do_separate_():
                 separation = _mod("separation")
                 st = separation.separate(audio.path, job_dir / "stems", device)
                 cp = audio.path
-                if opts.chord_input != "original":
+                if use_stems:
                     cp = separation.make_chord_input(audio.path, st, opts.chord_input, job_dir / "chord_input")
                 return st, cp
 
-            out = runner.run("separate", do_separate_, optional=not needed, default=None)
+            out = runner.run("separate", do_separate_, optional=not use_stems, default=None)
             if out is not None:
                 stems, chord_path = out
 
-        # 3. ビート（原音で。drums を使うかは決めていない）
-        beats = runner.run("beats", lambda: _mod("beats").detect_beats(audio.path, device))
+        parts = SongParts()
+        key_spans: list[KeySpan] = []
+        if opts.whole_song:
+            # 3〜6. 拍・コード・キーをまとめて解析する。コードは拍の上に決まるので、そろえ直さない
+            sheet = runner.run("leadsheet", lambda: _mod("leadsheet").analyze_lead_sheet(audio.path, device))
+            beats, chords, key, key_spans = sheet.beats, sheet.chords, sheet.key, sheet.key_spans
+            parts = runner.run("sections", lambda: _mod("leadsheet").analyze_parts(audio.path, device),
+                               optional=True, default=parts)
+        else:
+            # 3. ビート（原音で。drums を使うかは決めていない）
+            beats = runner.run("beats", lambda: _mod("beats").detect_beats(audio.path, device))
 
-        # 4. コード認識とキー推定
-        chords = runner.run(
-            "chords", lambda: _mod("chords").recognize_chords(chord_path, device, model=opts.chord_model)
-        )
-        # キーはコード認識と同じ音で推定する（比べる条件をコード認識とそろえる。ドラムを除いた音のほうが和音を拾いやすい）
-        key = runner.run("key", lambda: _mod("key").estimate_key(chord_path, chords), optional=True)
-
-        # 5・6. 拍にそろえてからベースで補正する（要件の 5→6 とは逆）。
-        # ベースは拍ごとに出るので、先にコードの境目を拍にそろえておくと、各コードの区間が
-        # 拍の区間の和になり、ベースの音とコードの区間の対応がずれない。逆の順だと、
-        # ベースで分けた分数コード（C → C/E など）や直したルートを、後の拍そろえが
-        # 動かしたりまとめたりしてしまう。
-        if opts.snap:
-            chords = runner.run("snap", lambda: _mod("postprocess").snap_to_beats(chords, beats))
-        if opts.bass_mode != "off":
-            if stems is None or "bass" not in stems.paths:
-                runner.skip("bass", "分離したベースの音がありません")
-            else:
-                def do_bass():
-                    notes = _mod("bass").detect_bass(stems.paths["bass"], beats)
-                    return _mod("postprocess").apply_bass(chords, notes, opts.bass_mode)
-
-                chords = runner.run("bass", do_bass, optional=True, default=chords)
-
-        # 7. 歌詞の位置合わせ（分離してあれば vocals で）
-        aligned: list[AlignedLine] | None = None
-        if has_lyrics:
-            vocal_path = stems.paths.get("vocals", audio.path) if stems is not None else audio.path
-            aligned = runner.run(
-                "lyrics",
-                lambda: _mod("lyrics").align_lyrics(vocal_path, lyrics, device, language=opts.lyrics_language),
-                optional=True,
-                default=None,
+            # 4. コード認識とキー推定
+            chords = runner.run(
+                "chords", lambda: _mod("chords").recognize_chords(chord_path, device, model=opts.chord_model)
             )
-            if aligned is None:  # 失敗しても歌詞の文字は残す（時刻なし）
-                aligned = _plain_lines(lyrics)
+            # キーはコード認識と同じ音で推定する（比べる条件をコード認識とそろえる。ドラムを除いた音のほうが和音を拾いやすい）
+            key = runner.run("key", lambda: _mod("key").estimate_key(chord_path, chords), optional=True)
+
+            # 5・6. 拍にそろえてからベースで補正する（要件の 5→6 とは逆）。
+            # ベースは拍ごとに出るので、先にコードの境目を拍にそろえておくと、各コードの区間が
+            # 拍の区間の和になり、ベースの音とコードの区間の対応がずれない。逆の順だと、
+            # ベースで分けた分数コード（C → C/E など）や直したルートを、後の拍そろえが
+            # 動かしたりまとめたりしてしまう。
+            if opts.snap:
+                chords = runner.run("snap", lambda: _mod("postprocess").snap_to_beats(chords, beats))
+            if opts.bass_mode != "off":
+                if stems is None or "bass" not in stems.paths:
+                    runner.skip("bass", "分離したベースの音がありません")
+                else:
+                    def do_bass():
+                        notes = _mod("bass").detect_bass(stems.paths["bass"], beats)
+                        return _mod("postprocess").apply_bass(chords, notes, opts.bass_mode)
+
+                    chords = runner.run("bass", do_bass, optional=True, default=chords)
+
+        # 7. 歌詞。渡されなければ聞き取る。渡されたときも、時刻の手がかりを得るために一度聞き取る
+        aligned: list[AlignedLine] | None = None
+        transcript: Transcript | None = None
+        vocal_path = stems.paths.get("vocals", audio.path) if stems is not None else audio.path
+        if opts.wants_lyrics(has_lyrics=has_lyrics):
+            lyrics_mod = _mod("lyrics")
+            aligned = lyrics_mod.plain_lines(lyrics) if lyrics else None  # 失敗しても歌詞の文字は残す（時刻なし）
+            language = opts.lyrics_language or (
+                lyrics_mod.guess_language([line.text for line in aligned]) if aligned else None)
+            transcript = runner.run(
+                "transcribe",
+                lambda: _mod("transcribe").transcribe_lyrics(
+                    vocal_path, audio.path, device, language, cross_check=not has_lyrics),
+                optional=True,
+            )
+            if transcript is None:
+                runner.skip("lyrics", "歌詞を聞き取れませんでした")
+            else:
+                to_align = aligned or transcript.lines
+                found = transcript
+                aligned = runner.run(
+                    "lyrics",
+                    lambda: lyrics_mod.align_lyrics(
+                        vocal_path, to_align, found.words, found.language, device, parts.sung_onsets),
+                    optional=True,
+                    default=to_align,
+                )
 
         extras: dict[str, Any] = {
             "analyzer.name": APP_NAME,
@@ -482,9 +527,12 @@ def _analyze(
                 "separate": do_separate,
                 "lyricsLanguage": opts.lyrics_language,
                 "barsPerLine": opts.bars_per_line,
+                "autoLyrics": opts.auto_lyrics,
             },
             "analyzer.stageSeconds": dict(runner.seconds),
         }
+        if aligned:
+            extras["analyzer.lyricsSource"] = "user" if has_lyrics else "auto"
         if is_url:
             extras["analyzer.sourceUrl"] = meta.source_url or str(src)
         if runner.skipped:
@@ -494,8 +542,11 @@ def _analyze(
 
         result = AnalysisResult(
             audio=audio, meta=meta, beats=beats, key=key, chords=list(chords), lyrics=aligned,
-            extras=_jsonable(extras),
+            extras=_jsonable(extras), sections=parts.sections, key_spans=key_spans,
         )
+        if keep_session:
+            _save_session(result, transcript, parts.sung_onsets, opts.bars_per_line,
+                          stems.paths.get("vocals") if stems is not None else None)
         return result, runner
     except BaseException as e:
         stage_err = e
@@ -505,6 +556,24 @@ def _analyze(
             _remove_job_dir(job_dir, base_work)
         elif job_dir is not None and job_dir.exists() and stage_err is None:
             logger.info("作業フォルダを残しました: %s", job_dir)
+
+
+def _save_session(result: AnalysisResult, transcript: Transcript | None, onsets: list[float],
+                  bars_per_line: int, vocals_path: Path | None) -> None:
+    """画面での再生と合わせ直しのための控えを残す。残せなくても解析の結果は出す。"""
+    sessions = _mod("sessions")
+    song_id = sessions.new_id()
+    result.extras[sessions.SESSION_KEY] = song_id
+    session = sessions.Session(
+        result=result, words=transcript.words if transcript else [],
+        language=transcript.language if transcript else None, onsets=onsets, bars_per_line=bars_per_line)
+    try:
+        # 聞き取りの結果が無ければ合わせ直せないので、歌声は残さない
+        sessions.save(song_id, session, result.audio.path, vocals_path if transcript else None)
+    except Exception as e:
+        del result.extras[sessions.SESSION_KEY]
+        sessions.remove(song_id)
+        logger.warning("再生と歌詞の合わせ直しのための控えを残せませんでした: %s: %s", type(e).__name__, e)
 
 
 def _remove_job_dir(job_dir: Path, base: Path) -> None:
@@ -536,13 +605,15 @@ def run(source: str | Path, output_path: str | Path | None = None, **kwargs: Any
     """analyze → songformat.build_document → write_document。書き出したパスを返す。
 
     output_path が None なら default_output_path、既存のフォルダならその中に既定の名前で置く。
-    kwargs は analyze と同じ（lyrics_text, title, artist, options, on_progress）。
+    kwargs は analyze と同じ（lyrics_text, title, artist, options, on_progress）と、keep_session
+    （画面での再生と合わせ直しのための控えを残すか）。
     """
     options: PipelineOptions = kwargs.pop("options", None) or PipelineOptions()
     result, runner = _analyze(source, options=options, extra_stages=("write",),
                               lyrics_text=kwargs.pop("lyrics_text", None),
                               title=kwargs.pop("title", None), artist=kwargs.pop("artist", None),
-                              on_progress=kwargs.pop("on_progress", None))
+                              on_progress=kwargs.pop("on_progress", None),
+                              keep_session=kwargs.pop("keep_session", False))
     if kwargs:
         raise TypeError(f"知らない引数です: {', '.join(kwargs)}")
 
@@ -553,14 +624,44 @@ def run(source: str | Path, output_path: str | Path | None = None, **kwargs: Any
         if path.is_dir():
             path = default_output_path(result.meta.title or result.audio.path.stem, path)
 
-    def do_write():
+    return _write(runner, result, options.bars_per_line, path)
+
+
+def _write(runner: _StageRunner, result: AnalysisResult, bars_per_line: int, path: Path) -> Path:
+    def do_write() -> Path:
         songformat = _mod("songformat")
-        doc = songformat.build_document(result, bars_per_line=options.bars_per_line)
+        doc = songformat.build_document(result, bars_per_line=bars_per_line)
         path.parent.mkdir(parents=True, exist_ok=True)
         songformat.write_document(doc, path)
         return path
 
     return runner.run("write", do_write)
+
+
+REALIGN_STAGES = ["lyrics", "write"]
+
+
+def realign(song_id: str, lyrics_text: str, output_path: Path, *, device: str | None = None,
+            on_progress: ProgressCallback | None = None) -> Path:
+    """控えのある曲の歌詞を差し替えて時刻を合わせ直し、文書を書き直す（コードはそのまま）。"""
+    sessions, lyrics = _mod("sessions"), _mod("lyrics")
+    session = sessions.load(song_id)
+    vocals = sessions.session_dir(song_id) / sessions.VOCALS_NAME
+    lines = lyrics.plain_lines(lyrics_text)
+    if not lines:
+        raise ValueError("歌詞が空です")
+    if not vocals.is_file():
+        raise ValueError("歌声の控えが無いので、合わせ直せません")
+    runner = _StageRunner(REALIGN_STAGES, on_progress)
+    dev = _resolve_device(device)
+    language = lyrics.guess_language([line.text for line in lines]) or session.language or "ja"
+    result = session.result
+    result.lyrics = runner.run("lyrics", lambda: lyrics.align_lyrics(
+        vocals, lines, session.words, language, dev, session.onsets))
+    result.extras["analyzer.lyricsSource"] = "user"
+    path = _write(runner, result, session.bars_per_line, Path(output_path))
+    sessions.write_result(song_id, session)
+    return path
 
 
 __all__ = [
@@ -569,6 +670,7 @@ __all__ = [
     "StageError",
     "analyze",
     "run",
+    "realign",
     "classify_source",
     "default_output_path",
     "plan_stages",
