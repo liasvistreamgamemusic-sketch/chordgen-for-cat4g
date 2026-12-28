@@ -29,7 +29,10 @@ TIMEOUT_SEC = 10.0
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_QUERIES = 4
 DURATION_TOLERANCE_SEC = 15.0  # 前後の無音や、動画だけの前置きの分
-MIN_MATCH = 0.5  # 聞き取りと一致する文字の割合がこれ以上なら、同じ曲の歌詞とみなす
+MIN_MATCH = 0.5  # 聞き取りとの一致がこれ以上なら、同じ曲の歌詞とみなす
+MIN_CHARS = 10  # これより短い歌詞や聞き取りでは、偶然の一致と区別できない
+MAX_TEXT_CHARS = 20_000  # 歌詞としてありえない長さのものは、照らす前に捨てる
+MAX_CANDIDATES = 10
 
 _BRACKETS_RE = re.compile(r"【[^】]*】|\[[^\]]*\]|［[^］]*］|『(?=[^』]*$)")
 _NOTE_RE = re.compile(
@@ -87,22 +90,26 @@ def usable(records: Any, duration: float) -> list[FoundLyrics]:
         text = r.get("plainLyrics")
         length = r.get("duration")
         length = float(length) if isinstance(length, (int, float)) else None
-        if not isinstance(text, str) or not text.strip():
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT_CHARS:
             continue
         if length is not None and abs(length - duration) > DURATION_TOLERANCE_SEC:
             continue
         found.append(FoundLyrics(text.strip(), f"{API_URL}/get/{r['id']}", length))
-    return sorted(found, key=lambda f: abs(f.duration - duration) if f.duration is not None else DURATION_TOLERANCE_SEC)
+    found.sort(key=lambda f: abs(f.duration - duration) if f.duration is not None else DURATION_TOLERANCE_SEC)
+    return found[:MAX_CANDIDATES]
 
 
 def match_ratio(text: str, heard: Sequence[TimedWord]) -> float:
-    """歌詞と聞き取りの、順番も含めて一致する文字の割合（短いほうを基準にする）。"""
+    """歌詞と聞き取りの、順番も含めて一致する文字の割合。
+
+    両方の長さの平均を基準にするので、どちらかが極端に短いと低くなる。
+    """
     a = [char_key(c) for c in text if is_timed_char(c)]
     b = [char_key(c) for w in heard for c in w.text if is_timed_char(c)]
-    if not a or not b:
+    if min(len(a), len(b)) < MIN_CHARS:
         return 0.0
     same = sum(m.size for m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
-    return same / min(len(a), len(b))
+    return 2 * same / (len(a) + len(b))
 
 
 def choose(candidates: Sequence[FoundLyrics], heard: Sequence[TimedWord]) -> FoundLyrics | None:

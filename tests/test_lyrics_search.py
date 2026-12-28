@@ -53,6 +53,18 @@ def test_choose_rejects_another_song():
     assert S.choose([], _heard("あ")) is None and S.choose([good], []) is None
 
 
+def test_short_text_never_matches():
+    heard = _heard("あおいそらをみあげてきみのうたうたう")
+    assert S.match_ratio("あ", heard) == 0.0
+    assert S.match_ratio("あおいそらをみあげて", _heard("あおいそらをみあげて" + "べつのことば" * 20)) < S.MIN_MATCH
+    assert S.match_ratio(LYRICS, _heard("あお")) == 0.0
+
+
+def test_huge_or_many_records_are_limited():
+    assert S.usable([_record(plainLyrics="あ" * (S.MAX_TEXT_CHARS + 1))], 200.0) == []
+    assert len(S.usable([_record(id=i) for i in range(100)], 200.0)) == S.MAX_CANDIDATES
+
+
 def test_search_sends_only_title_and_artist(monkeypatch):
     sent = []
 
