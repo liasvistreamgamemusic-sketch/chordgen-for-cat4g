@@ -32,10 +32,11 @@ def test_clean_title(title, expect):
 
 
 def test_queries():
-    assert S.queries(TrackMeta("そら", "ひと")) == [{"track_name": "そら", "artist_name": "ひと"}, {"q": "そら"}]
-    q = S.queries(TrackMeta("ひと - そら"))
+    assert S.queries([TrackMeta("そら", "ひと")]) == [
+        {"track_name": "そら", "artist_name": "ひと"}, {"q": "そら"}, {"q": "ひと"}]
+    q = S.queries([TrackMeta("ひと - そら")])
     assert {"track_name": "そら", "artist_name": "ひと"} in q and {"track_name": "ひと", "artist_name": "そら"} in q
-    assert S.queries(TrackMeta("【MV】")) == [] and S.queries(TrackMeta()) == []
+    assert S.queries([TrackMeta("【MV】")]) == [] and S.queries([TrackMeta()]) == [] and S.queries([]) == []
 
 
 def test_line_starts_need_one_to_one_lines():
@@ -82,9 +83,63 @@ def test_search_sends_only_title_and_artist(monkeypatch):
         return io.BytesIO(json.dumps(found).encode())
 
     monkeypatch.setattr(S.urllib.request, "urlopen", urlopen)
-    got = S.search_lyrics(TrackMeta("そら & うみ", "ひと", "https://example.com/secret"), 200.0)
+    got = S.search_lyrics([TrackMeta("そら & うみ", "ひと", "https://example.com/secret")], 200.0)
     assert [f.text for f in got] == [LYRICS]
-    assert len(sent) == 2  # 見つかったら、そこでやめる
+    assert len(sent) == 3  # 題名とアーティスト、題名だけ、アーティストだけ
     q = urllib.parse.parse_qs(urllib.parse.urlsplit(sent[0].full_url).query)
     assert q == {"track_name": ["そら & うみ"], "artist_name": ["ひと"]}
     assert all(r.full_url.startswith("https://lrclib.net/api/search?") and "secret" not in r.full_url for r in sent)
+
+
+def _fake_get(monkeypatch, answer):
+    asked = []
+
+    def get(params):
+        asked.append(params)
+        r = answer(params, len(asked))
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    monkeypatch.setattr(S, "_get", get)
+    monkeypatch.setattr(S.time, "sleep", lambda sec: None)
+    return asked
+
+
+def _busy(retry_after):
+    return S.urllib.error.HTTPError("https://lrclib.net", 429, "busy", {"Retry-After": retry_after}, None)
+
+
+METAS = [TrackMeta("セレンディピティ", "ひと"), TrackMeta("Serendipity", "ひと - Topic"), TrackMeta("Serendipity", "ひと")]
+
+
+def test_original_title_is_tried_when_typed_title_is_unknown(monkeypatch):
+    asked = _fake_get(monkeypatch, lambda q, n: [_record()] if q.get("track_name") == "Serendipity" else [])
+    assert [f.text for f in S.search_lyrics(METAS[::2], 200.0)] == [LYRICS]
+    assert asked == [{"track_name": "セレンディピティ", "artist_name": "ひと"},
+                     {"track_name": "Serendipity", "artist_name": "ひと"}]  # 見つかったら、そこでやめる
+
+
+def test_artist_only_search_collects_candidates(monkeypatch):
+    _fake_get(monkeypatch, lambda q, n: [_record(id=1, duration=212), _record(id=2)] if q == {"q": "ひと"} else [])
+    got = S.search_lyrics([TrackMeta("セレンディピティ", "ひと")], 200.0)
+    assert [f.url.rsplit("/", 1)[1] for f in got] == ["2", "1"]
+
+
+def test_number_of_queries_is_limited(monkeypatch):
+    asked = _fake_get(monkeypatch, lambda q, n: [])
+    assert S.search_lyrics(METAS, 200.0) == [] and len(asked) == S.MAX_QUERIES
+
+
+def test_busy_server_is_retried_once_when_wait_is_short(monkeypatch):
+    asked = _fake_get(monkeypatch, lambda q, n: _busy("2") if n == 1 else [_record()])
+    assert len(S.search_lyrics([TrackMeta("そら", "ひと")], 200.0)) == 1 and len(asked) == 2
+
+
+def test_busy_server_stops_the_search(monkeypatch):
+    asked = _fake_get(monkeypatch, lambda q, n: _busy("60"))
+    with pytest.raises(RuntimeError, match="混んでいます"):
+        S.search_lyrics(METAS, 200.0)
+    assert len(asked) == 1
+    _fake_get(monkeypatch, lambda q, n: [_record()] if q == {"q": "そら"} else _busy("60") if "track_name" not in q else [])
+    assert len(S.search_lyrics([TrackMeta("そら", "ひと")], 200.0)) == 1  # それまでに見つかったものを使う

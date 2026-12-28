@@ -192,8 +192,8 @@ class FakeStages:
 
         mod("transcribe", transcribe_lyrics=transcribe_lyrics)
 
-        def search_lyrics(meta, duration):
-            f._hit("search_lyrics", meta, duration)
+        def search_lyrics(metas, duration):
+            f._hit("search_lyrics", metas, duration)
             return list(f.found)
 
         def choose(candidates, heard):

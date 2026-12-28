@@ -95,6 +95,11 @@ def test_found_lyrics_are_used_when_they_match(fakes, audio_file):
     assert result.extras["analyzer.lyricsUrl"] == "https://lrclib.net/api/get/1"
 
 
+def test_search_uses_typed_and_original_titles(fakes):
+    analyze(URL, title="カタカナの題", options=PipelineOptions(device="cpu"))
+    assert [m.title for m in fakes.args_of("search_lyrics")[0]][:2] == ["カタカナの題", "Fake/Song"]
+
+
 def test_found_lyrics_of_another_song_are_not_used(fakes, audio_file):
     fakes.found, fakes.found_matches = [_found()], False
     result = analyze(audio_file, options=PipelineOptions(device="cpu"))

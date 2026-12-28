@@ -506,7 +506,8 @@ def _analyze(
         chosen: FoundLyrics | None = None
         if opts.searches_lyrics(has_lyrics=has_lyrics):
             candidates = runner.run(
-                "search", lambda: _mod("lyrics_search").search_lyrics(meta, audio.duration_sec),
+                "search", lambda: _mod("lyrics_search").search_lyrics(
+                    [m for m in (meta, fetched, audio.meta) if m is not None], audio.duration_sec),
                 optional=True, default=candidates)
         aligned: list[AlignedLine] | None = None
         transcript: Transcript | None = None
