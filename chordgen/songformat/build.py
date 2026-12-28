@@ -1,7 +1,9 @@
 """AnalysisResult から CaT4G Song Format v1 の文書（dict）を組み立てる。
 
 決めたこと（要件の「決めていないこと」への答え）:
-- 区間は曲全体で 1 つ（名前は「全体」）。行が 2000 を超えるときだけ「全体 (1/2)」のように分ける。
+- 区間は result.sections（イントロ・サビなど）で分ける。続く同じ種類の区間はまとめ、歌い出しが
+  区間の 1 小節前なら、その行から次の区間にする。区間が無ければ曲全体で 1 つ（名前は「全体」）。
+  1 つの区間の行が 2000 を超えるときだけ「全体 (1/2)」のように分ける。
 - 小節 1 は、最初のコード（N・X を除く）か最初に歌う文字を含む小節。最初に検出した 1 拍目より
   前は拍子どおりの仮の小節を前に足すので、弱起のコードは仮の小節（1 小節目）の途中に入る。
   拍の検出範囲の外のコードは、拍の間隔の中央値で延ばした仮の拍で小節・拍を数える。
@@ -9,7 +11,8 @@
 - 歌詞のない行: bars_per_line 小節ごと。区切りは検出した最初の 1 拍目（歌詞があるときは歌い出しの
   小節）にそろえ、その前の余りの小節は短い行にする。position は 1 拍 = 1（コードポイント）で、
   前のコード名が重ならないように少し右へずらす。
-- 歌詞のある行: 歌い出しの小節から始め、次の行の始まりまで。歌い終わりから次の行まで 2 小節以上
+- 歌詞のある行: 歌い出しの小節から始め、次の行の始まりまで。歌い出しが小節の頭より 1 拍以内だけ
+  早いときは、その次の小節から始める。歌い終わりから次の行まで 2 小節以上
   空くときは、その間を歌詞のない行にする。
 - 行をまたぐコードは、次の行の先頭で同じコードを書き直し、前の側に tieToNext を付ける。
 """
@@ -26,10 +29,17 @@ from typing import Any
 from chordgen import APP_NAME, __version__
 from chordgen.songformat.chordname import harte_to_cat4g, key_to_cat4g
 from chordgen.songformat.grid import Grid, build_grid
-from chordgen.types import AlignedLine, AnalysisResult
+from chordgen.types import AlignedLine, AnalysisResult, SongSection
 
 EXT_PREFIX = "analyzer."
 SECTION_NAME = "全体"
+SECTION_LABEL = "whole"
+SECTION_NAMES = {
+    "intro": "イントロ", "verse": "Aメロ", "pre-chorus": "Bメロ", "chorus": "サビ",
+    "bridge": "Cメロ", "interlude": "間奏", "outro": "アウトロ",
+}
+PICKUP_BEATS = 1.0  # 歌い出しが小節の頭よりこの拍数以内だけ早ければ、次の小節から始まる行とみなす
+PICKUP_BARS = 1  # 歌い出しが区間の頭よりこの小節数だけ早くても、次の区間の行とみなす
 MAX_LINES = 2000
 MAX_CHORDS_PER_LINE = 200
 MAX_MEASURES = 64
@@ -154,7 +164,7 @@ def _prepare_chords(result: AnalysisResult) -> list[_Chord]:
             end = min(end, duration)
         if end <= start:
             continue
-        name = harte_to_cat4g(seg.label, result.key)
+        name = seg.symbol or harte_to_cat4g(seg.label, result.key)
         if name is None:
             continue
         items.append(_Chord(start, end, name[:200], _finite(seg.confidence), dict(seg.extras)))
@@ -193,7 +203,8 @@ def _prepare_lyrics(lines: list[AlignedLine] | None) -> list[AlignedLine]:
         for i in range(len(text)):
             t = _finite(line.char_times[i]) if i < len(line.char_times) else None
             times.append(t if t is not None and t >= 0 else None)
-        out.append(AlignedLine(text=text, char_times=times))
+        spans = [(max(0, a), min(b, len(text))) for a, b in line.uncertain]
+        out.append(AlignedLine(text=text, char_times=times, uncertain=[(a, b) for a, b in spans if a < b]))
     return out
 
 
@@ -225,7 +236,7 @@ def _lyric_specs(grid: Grid, lyrics: list[AlignedLine], first_bar: int, end_bar:
         if timed:
             first = min(t for _, t in timed)
             last = max(t for _, t in timed)
-            s = max(grid.bar_of_time(first), floor)
+            s = max(grid.bar_of_pos(round(grid.beat_pos(first) + PICKUP_BEATS, 2)), floor)
             e = max(grid.bar_of_time(last) + 1, s + 1)
         else:  # 時刻が分からない行は前の行のすぐ後ろに置く
             s = floor
@@ -341,6 +352,8 @@ def _line_dict(
             timings.append(entry)
         if timings:
             line["lyricTimings"] = timings
+        if spec.aligned.uncertain:
+            line["extensions"] = _ext({"uncertain": spec.aligned.uncertain})
     return line
 
 
@@ -356,6 +369,86 @@ def _fit_chord_limit(specs: list[_LineSpec], grid: Grid, chords: list[_Chord]) -
             continue
         out.append(spec)
     return out
+
+
+# ---- 区間 ----
+
+
+@dataclass
+class _Group:
+    label: str
+    name: str
+    specs: list[_LineSpec]
+
+
+def _section_starts(grid: Grid, sections: list[SongSection], first_bar: int, end_bar: int) -> list[tuple[int, str]]:
+    """（区間の最初の小節, 種類）。続く同じ種類はまとめ、最初の区間は曲の頭からにする。"""
+    starts: list[tuple[int, str]] = []
+    for s in sorted(sections, key=lambda s: s.start):
+        if s.label not in SECTION_NAMES:
+            continue
+        bar = min(range(grid.n_bars), key=lambda b: abs(grid.bar_start_time(b) - s.start))
+        bar = max(bar, first_bar)
+        if bar >= end_bar:
+            break
+        if starts and starts[-1][0] == bar:
+            starts.pop()
+        if starts and starts[-1][1] == s.label:
+            continue
+        starts.append((bar, s.label))
+    if starts:
+        starts[0] = (first_bar, starts[0][1])
+    return starts
+
+
+def _group_by_section(specs: list[_LineSpec], starts: list[tuple[int, str]], bpl: int) -> list[_Group]:
+    """行を区間に分ける。歌詞の行は切らず、歌詞のない行は区間の境目で切って並べ直す。"""
+    if not starts:
+        return [_Group(SECTION_LABEL, SECTION_NAME, specs)]
+    todo = list(specs)
+    groups: list[_Group] = []
+    for k, (_, label) in enumerate(starts):
+        nxt = starts[k + 1][0] if k + 1 < len(starts) else None
+        mine: list[_LineSpec] = []
+        while todo:
+            spec = todo[0]
+            if nxt is not None and spec.b0 >= nxt:
+                break
+            if nxt is not None and spec.b1 > nxt:
+                if spec.aligned is None:
+                    mine.append(_LineSpec(spec.b0, nxt))
+                    todo[0] = _LineSpec(nxt, spec.b1)
+                    break
+                if mine and nxt - spec.b0 <= PICKUP_BARS:
+                    break
+            mine.append(todo.pop(0))
+        if mine:
+            groups.append(_Group(label, SECTION_NAMES[label], _rechunk(mine, bpl)))
+    return groups
+
+
+def _rechunk(specs: list[_LineSpec], bpl: int) -> list[_LineSpec]:
+    """続く歌詞のない行を、その先頭から bpl 小節ごとに切り直す。"""
+    out: list[_LineSpec] = []
+    run: _LineSpec | None = None
+    for spec in [*specs, None]:
+        if spec is not None and spec.aligned is None:
+            run = _LineSpec(run.b0 if run else spec.b0, spec.b1)
+            continue
+        if run is not None:
+            out += _chunk(run.b0, run.b1, bpl, phase=run.b0)
+            run = None
+        if spec is not None:
+            out.append(spec)
+    return out
+
+
+def _section_key(result: AnalysisResult, start: float, end: float) -> str | None:
+    """区間の中でいちばん長く続くキー。"""
+    best = max(result.key_spans, key=lambda k: min(k.end, end) - max(k.start, start), default=None)
+    if best is None or min(best.end, end) <= max(best.start, start):
+        return None
+    return key_to_cat4g(best.key)
 
 
 # ---- 文書 ----
@@ -420,17 +513,22 @@ def build_document(result: AnalysisResult, *, bars_per_line: int = 4) -> dict:
         else:
             phase = grid.first_detected_bar if grid.first_detected_bar >= first_bar else first_bar
             specs = _chunk(first_bar, end_bar, bars_per_line, phase)
-        specs = _fit_chord_limit(specs, grid, chords)
-
-        groups = [specs[i : i + MAX_LINES] for i in range(0, len(specs), MAX_LINES)]
-        for gi, group in enumerate(groups):
-            sec_first = group[0].b0
-            lines = [_line_dict(s, grid, chords, sec_first, offset) for s in group]
-            name = SECTION_NAME if len(groups) == 1 else f"{SECTION_NAME} ({gi + 1}/{len(groups)})"
-            sections.append(_section(name, lines, "whole"))
+        starts = _section_starts(grid, result.sections, first_bar, end_bar)
+        for g in _group_by_section(specs, starts, bars_per_line):
+            fitted = _fit_chord_limit(g.specs, grid, chords)
+            parts = [fitted[i : i + MAX_LINES] for i in range(0, len(fitted), MAX_LINES)]
+            for pi, part in enumerate(parts):
+                sec_first = part[0].b0
+                lines = [_line_dict(s, grid, chords, sec_first, offset) for s in part]
+                name = g.name if len(parts) == 1 else f"{g.name} ({pi + 1}/{len(parts)})"
+                section = _section(name, lines, g.label)
+                key = _section_key(result, grid.bar_start_time(sec_first), grid.time_at(grid.bar_start_pos(part[-1].b1)))
+                if key is not None:
+                    section["extensions"][EXT_PREFIX + "key"] = key
+                sections.append(section)
     else:
         empty = {"lyrics": "", "measures": 1, "memo": None, "chords": []}
-        sections.append(_section(SECTION_NAME, [empty], "whole"))
+        sections.append(_section(SECTION_NAME, [empty], SECTION_LABEL))
 
     return {
         "format": "cat4g-song",

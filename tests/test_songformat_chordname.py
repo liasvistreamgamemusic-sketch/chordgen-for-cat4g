@@ -14,7 +14,7 @@ ALL_QUALITIES = [
     ("min6", "Am6"),
     ("maj6", "A6"),
     ("min7", "Am7"),
-    ("minmaj7", "Ammaj7"),
+    ("minmaj7", "AmM7"),
     ("maj7", "Amaj7"),
     ("7", "A7"),
     ("dim7", "Adim7"),

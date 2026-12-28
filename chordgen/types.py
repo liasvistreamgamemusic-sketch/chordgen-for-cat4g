@@ -75,6 +75,7 @@ class ChordSegment:
     label: str  # Harte 記法。"N" = 無音、"X" = 不明
     confidence: float | None = None
     extras: dict[str, Any] = field(default_factory=dict)  # 補正の記録など（extensions に出す）
+    symbol: str | None = None  # cat4g の表記が決まっているとき（テンションつきなど）。label より優先する
 
 
 @dataclass
@@ -96,6 +97,60 @@ class AlignedLine:
 
     text: str
     char_times: list[float | None]
+    # 聞き取りが怪しい範囲（コードポイント、終わりは含まない）
+    uncertain: list[tuple[int, int]] = field(default_factory=list)
+
+
+@dataclass
+class TimedWord:
+    """音声認識が返した単語（日本語ではトークン）1 つと、その開始・終了の時刻（秒）。"""
+
+    text: str
+    start: float
+    end: float
+
+
+@dataclass
+class SongSection:
+    """曲の区間。label は英語の種類（"verse"、"chorus" など）。"""
+
+    start: float
+    end: float
+    label: str
+
+
+@dataclass
+class KeySpan:
+    start: float
+    end: float
+    key: KeyEstimate
+
+
+@dataclass
+class LeadSheet:
+    """拍・コード・キーを 1 つのモデルで解析した結果。"""
+
+    beats: BeatGrid
+    key: KeyEstimate | None  # いちばん長く続くキー
+    chords: list[ChordSegment]
+    key_spans: list[KeySpan] = field(default_factory=list)
+
+
+@dataclass
+class SongParts:
+    """区間分けの結果と、歌のメロディの音の出だし（歌詞の時刻を寄せる先）。"""
+
+    sections: list[SongSection] = field(default_factory=list)
+    sung_onsets: list[float] = field(default_factory=list)
+
+
+@dataclass
+class Transcript:
+    """歌詞の聞き取りの結果。words は時刻の手がかりとして、歌詞を直した後の合わせ直しにも使う。"""
+
+    lines: list[AlignedLine]
+    words: list[TimedWord]
+    language: str
 
 
 @dataclass
@@ -109,3 +164,5 @@ class AnalysisResult:
     chords: list[ChordSegment]  # 拍にそろえた後の最終結果
     lyrics: list[AlignedLine] | None = None
     extras: dict[str, Any] = field(default_factory=dict)  # song.extensions に出す解析独自の値
+    sections: list[SongSection] = field(default_factory=list)
+    key_spans: list[KeySpan] = field(default_factory=list)
