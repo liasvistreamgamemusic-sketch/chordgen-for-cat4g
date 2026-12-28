@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>chordgen</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23304a9e'/%3E%3Cpath d='M9 22V9l14-3v13' fill='none' stroke='white' stroke-width='2.4'/%3E%3Ccircle cx='7' cy='22' r='3' fill='white'/%3E%3Ccircle cx='21' cy='19' r='3' fill='white'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256' fill='none'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop stop-color='%234263eb'/%3E%3Cstop offset='1' stop-color='%231d2c78'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='256' height='256' rx='58' fill='url(%23g)'/%3E%3Cpath d='M56 60L56 216' stroke='%239fb1f5' stroke-width='14' stroke-linecap='round'/%3E%3Cpath d='M128 60L128 216' stroke='%239fb1f5' stroke-width='14' stroke-linecap='round'/%3E%3Cpath d='M200 60L200 216' stroke='%239fb1f5' stroke-width='14' stroke-linecap='round'/%3E%3Cpath d='M56 136L200 136' stroke='%239fb1f5' stroke-width='14' stroke-linecap='round'/%3E%3Cpath d='M56 214L200 214' stroke='%239fb1f5' stroke-width='14' stroke-linecap='round'/%3E%3Cpath d='M50 50L206 50' stroke='%23fff' stroke-width='32' stroke-linecap='round'/%3E%3Ccircle cx='200' cy='98' r='36' fill='%23ffb938'/%3E%3Ccircle cx='56' cy='175' r='36' fill='%23ffb938'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="result.css">
 <script type="module" src="app.js"></script>
@@ -149,6 +149,12 @@
               <option value="0.9">0.9 倍</option>
               <option value="1" selected>1.0 倍</option>
             </select>
+          </label>
+          <label class="player-volume" id="player-volume-box">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12"/></svg>
+            <span class="visually-hidden">音量</span>
+            <input type="range" id="player-volume" min="0" max="100" step="1" value="15">
+            <output id="player-volume-text" for="player-volume">15%</output>
           </label>
           <button type="button" class="btn btn-small follow-btn" id="follow-btn">追従中</button>
         </div>

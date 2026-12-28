@@ -240,6 +240,22 @@ button.out-row[aria-current="true"] { background: var(--accent-soft); box-shadow
   border: 2px solid var(--surface);
 }
 .player-speed select { width: auto; padding: 3px 6px; font-size: 13px; }
+.player-volume { flex: none; display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
+.player-volume svg { width: 18px; height: 18px; fill: currentColor; }
+.player-volume .wave { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.player-volume.is-muted .wave { display: none; }
+.player-volume output { min-width: 2.9em; font-variant-numeric: tabular-nums; }
+#player-volume { appearance: none; width: 72px; height: 24px; margin: 0; background: transparent; cursor: pointer; }
+#player-volume::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--accent) calc(var(--level, 0) * 100%), var(--line-strong) 0);
+}
+#player-volume::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px; height: 12px; margin-top: -4px;
+  border-radius: 50%;
+  background: var(--accent);
+}
 .follow-btn { min-width: 6.4em; color: var(--muted); }
 .follow-btn.is-off:not(:disabled) { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .follow-btn.is-off:not(:disabled):hover { background: var(--accent-hover); }

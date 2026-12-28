@@ -6,6 +6,8 @@ rem Details (in Japanese) are in README.md.
 rem
 rem   run.bat                                   start the browser GUI (python -m chordgen.gui)
 rem   run.bat --gui [--port N] [--no-browser]   start the GUI with options
+rem   run.bat --app                             start the GUI and exit when the browser page is closed
+rem   run.bat --shortcut                        put a "chordgen" icon (run.bat --app) on the desktop
 rem   run.bat <audio file or URL> [options]     analyze on the command line (run.bat --help for help)
 rem   run.bat --setup [--gpu amd|nvidia|cpu]    run setup only (same as setup.bat)
 rem   run.bat --media-dl <args>                 call the bundled media-dl (e.g. update)
@@ -91,6 +93,7 @@ set "CG_RC=0"
 if /i "%~1"=="--setup" goto setup_explicit
 if /i "%~1"=="--media-dl" goto media_dl
 if /i "%~1"=="--python" goto python
+if /i "%~1"=="--shortcut" goto shortcut
 if not exist "%CHORDGEN_PYTHON%" goto setup_auto
 if not exist "%CG_RUNTIME%\setup-complete.json" goto setup_auto
 goto run
@@ -154,6 +157,7 @@ goto end
 :run
 if "%~1"=="" goto gui
 if /i "%~1"=="--gui" goto gui_opts
+if /i "%~1"=="--app" goto app
 goto run_args
 
 rem no arguments (e.g. double-clicked): start the GUI. On failure keep the window open
@@ -164,11 +168,22 @@ set "CG_RC=%ERRORLEVEL%"
 if not "%CG_RC%"=="0" pause
 goto end
 
+rem started from the desktop icon: the window is minimized, so errors are shown in a dialog
+:app
+"%CHORDGEN_PYTHON%" -P -s -m chordgen.gui --auto-exit
+set "CG_RC=%ERRORLEVEL%"
+goto end
+
 :gui_opts
 set "CG_NEXT=gui_call"
 goto collect_args
 :gui_call
 "%CHORDGEN_PYTHON%" -P -s -m chordgen.gui%CG_ARGS%
+set "CG_RC=%ERRORLEVEL%"
+goto end
+
+:shortcut
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%CHORDGEN_HOME%\portable\shortcut.ps1"
 set "CG_RC=%ERRORLEVEL%"
 goto end
 

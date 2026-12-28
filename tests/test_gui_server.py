@@ -6,6 +6,7 @@ fastapi・httpx・python-multipart がなければ skip する。
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -19,7 +20,7 @@ pytest.importorskip("multipart")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from chordgen.gui.info import DeviceProbe  # noqa: E402
-from chordgen.gui.server import ServerConfig, create_app, upload_name  # noqa: E402
+from chordgen.gui.server import Presence, ServerConfig, create_app, upload_name  # noqa: E402
 from test_pipeline_fakes import app_home  # noqa: E402,F401
 
 PORT = 8765
@@ -536,3 +537,55 @@ def test_song_api_requires_token(gui):
     bare = _bare(gui)
     assert bare.get(f"/api/songs/{song_id}/audio").status_code == 403
     assert bare.post(f"/api/songs/{song_id}/lyrics", json={"lyrics": "あ", "outputName": "x"}).status_code == 403
+
+
+# ---- 画面を閉じたときの自動終了 ----
+
+
+def _auto_exit_app(app_home, monkeypatch, *, grace: float, first: float, delay: str = "0.02"):
+    monkeypatch.setenv("CHORDGEN_GUI_FAKE_DELAY", delay)
+    done = threading.Event()
+    config = ServerConfig(
+        port=PORT, token=TOKEN, fake=True, auto_exit=True, auto_exit_grace=grace, auto_exit_first=first,
+        device_probe=DeviceProbe(fixed={"kind": "cpu", "name": None, "torchAvailable": False}),
+        request_shutdown=done.set,
+    )
+    return create_app(config), done
+
+
+def test_exits_when_no_page_was_ever_opened(app_home, monkeypatch):
+    app, done = _auto_exit_app(app_home, monkeypatch, grace=0.05, first=0.3)
+    with TestClient(app, base_url=BASE):
+        assert not done.wait(0.15)
+        assert done.wait(3)
+
+
+def test_waits_for_running_job_before_exit(app_home, monkeypatch):
+    app, done = _auto_exit_app(app_home, monkeypatch, grace=0.05, first=0.3, delay="0.15")
+    with TestClient(app, base_url=BASE) as client:
+        client.headers[config_header()] = TOKEN
+        r = client.post("/api/jobs", data={"url": "https://example.com/ok"})
+        job = r.json()["id"]
+        assert not done.wait(0.7)  # 待つ時間は過ぎたが、解析中
+        assert done.wait(10)
+        assert client.get(f"/api/jobs/{job}").json()["status"] == "done"
+
+
+def test_no_auto_exit_by_default(gui):
+    time.sleep(0.2)
+    assert gui.shutdowns == [] and gui.config.auto_exit is False
+
+
+def test_presence_counts_pages():
+    p = Presence(grace=0.0, first=100.0)
+    assert not p.abandoned()  # まだ一度も開かれていないので、長く待つ
+    p.enter()
+    p.enter()
+    p.leave()
+    assert not p.abandoned()  # 1 つ残っている
+    p.leave()
+    assert p.abandoned()
+
+
+def test_presence_requires_token(gui):
+    assert _bare(gui).get("/api/presence").status_code == 403

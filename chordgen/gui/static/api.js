@@ -41,7 +41,7 @@ export async function request(method, path, { json, body } = {}) {
     res = await fetch(path, init);
   } catch (e) {
     onUnreachable();
-    throw new ApiError(0, "NETWORK", "サーバーにつながりません。run.bat のコンソールが開いたままか確かめてください。");
+    throw new ApiError(0, "NETWORK", "サーバーにつながりません。終了している場合は、もう一度 chordgen を起動してください。");
   }
   onReachable();
   let data = null;

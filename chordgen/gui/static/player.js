@@ -5,8 +5,21 @@ import { $ } from "./ui.js";
 import { formatDuration, formatElapsed } from "./util.js";
 
 const SKIP_SEC = 5;
+const DEFAULT_VOLUME = 15; // %
+const VOLUME_KEY = "chordgen.volume"; // このブラウザで最後に選んだ音量
 // Space がもともとの働き（文字の入力、ボタンを押す、開くなど）をする部品
 const SPACE_OWNERS = 'textarea, select, button, summary, a, [contenteditable], input:not([type="range"])';
+
+/** 前に選んだ音量（0〜100）。無い・読めない・おかしな値なら既定。 */
+function savedVolume() {
+  let saved = null;
+  try {
+    saved = localStorage.getItem(VOLUME_KEY);
+  } catch {
+    return DEFAULT_VOLUME;
+  }
+  return saved !== null && /^\d{1,3}$/.test(saved) && Number(saved) <= 100 ? Number(saved) : DEFAULT_VOLUME;
+}
 
 /** time: 再生位置が変わった / state: 再生・停止・使えるかが変わった */
 class Player extends EventTarget {
@@ -33,6 +46,7 @@ class Player extends EventTarget {
       this.skip(step);
     });
     this.setupSpeed();
+    this.setupVolume();
     // マウスで押したボタンにフォーカスを残さない（続けて Space を押したとき、再生・停止にするため）
     $("deck").addEventListener("mousedown", (e) => {
       if (e.target.closest("button")) e.preventDefault();
@@ -59,6 +73,29 @@ class Player extends EventTarget {
       this.applySpeed();
       if (byPointer) speed.blur(); // 続けて Space で再生できるように
     });
+  }
+
+  setupVolume() {
+    const slider = $("player-volume");
+    slider.value = String(savedVolume());
+    this.applyVolume();
+    slider.addEventListener("input", () => {
+      this.applyVolume();
+      try {
+        localStorage.setItem(VOLUME_KEY, slider.value);
+      } catch {
+        // 保存できない設定のブラウザでは、次に開いたとき既定に戻るだけ
+      }
+    });
+  }
+
+  applyVolume() {
+    const percent = Number($("player-volume").value);
+    this.audio.volume = percent / 100;
+    $("player-volume").style.setProperty("--level", String(percent / 100));
+    $("player-volume").setAttribute("aria-valuetext", `${percent}%`);
+    $("player-volume-text").textContent = `${percent}%`;
+    $("player-volume-box").classList.toggle("is-muted", percent === 0);
   }
 
   applySpeed() {

@@ -412,6 +412,11 @@ class JobManager:
                 i -= 1
             return job.entries[i:], job.to_api(self._queue_position(job)), job.terminal
 
+    def has_active(self) -> bool:
+        """実行中か、待ちのジョブがあるか。"""
+        with self._lock:
+            return any(not j.terminal for j in self._jobs.values())
+
     # ---- 投入と中止 ----
     def submit(self, job: Job) -> Job:
         with self._cond:

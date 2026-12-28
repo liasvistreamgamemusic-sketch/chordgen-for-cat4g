@@ -41,6 +41,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1", metavar="アドレス",
                    help="待ち受けるアドレス（既定 127.0.0.1。ほかにすると同じネットワークの人からも繋がるので勧めません）")
     p.add_argument("--no-browser", action="store_true", help="ブラウザを自動で開かない")
+    p.add_argument("--auto-exit", action="store_true",
+                   help="開いている画面を全部閉じたら終了する（解析中なら、終わってから。デスクトップのアイコンから起動したときの動き）")
     return p
 
 
@@ -212,6 +214,16 @@ class InstanceLock:
         self._f = None
 
 
+def _fail(message: str, *, dialog: bool) -> int:
+    """失敗を知らせる。dialog は、コンソールが最小化されていて見えないとき（アイコンからの起動）に使う。"""
+    print(message, file=sys.stderr, flush=True)
+    if dialog and os.name == "nt":
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(None, message, "chordgen", 0x10)  # type: ignore[attr-defined]  # MB_ICONERROR
+    return 1
+
+
 def _open_browser(url: str) -> None:
     try:
         webbrowser.open(url)
@@ -229,8 +241,7 @@ def main(argv: list[str] | None = None) -> int:
 
         from chordgen.gui.server import ServerConfig, create_app
     except ImportError as e:
-        print(_missing_deps_message(e), file=sys.stderr, flush=True)
-        return 1
+        return _fail(_missing_deps_message(e), dialog=args.auto_exit)
 
     from chordgen.paths import work_dir
 
@@ -238,9 +249,8 @@ def main(argv: list[str] | None = None) -> int:
     if not lock.acquire():
         url = lock.running_url()
         if url is None:
-            print("エラー: ほかの chordgen の画面がこのフォルダで動いているようですが、応えません。\n"
-                  "  そのウィンドウを閉じてから、もう一度起動してください。", file=sys.stderr, flush=True)
-            return 1
+            return _fail("エラー: ほかの chordgen の画面がこのフォルダで動いているようですが、応えません。\n"
+                         "  そのウィンドウを閉じてから、もう一度起動してください。", dialog=args.auto_exit)
         print("chordgen の画面はもう起動しています。ブラウザで開きます:", flush=True)
         print(f"  {url}", flush=True)
         if not args.no_browser:
@@ -255,13 +265,12 @@ def main(argv: list[str] | None = None) -> int:
         try:
             sock = open_socket(args.host, args.port)
         except OSError as e:
-            print(f"エラー: {args.host}:{args.port or DEFAULT_PORT} で待ち受けられませんでした: {e}\n"
-                  "  --port で別のポートを指定してください。", file=sys.stderr, flush=True)
-            return 1
+            return _fail(f"エラー: {args.host}:{args.port or DEFAULT_PORT} で待ち受けられませんでした: {e}\n"
+                         "  --port で別のポートを指定してください。", dialog=args.auto_exit)
         port = sock.getsockname()[1]
         token = secrets.token_urlsafe(32)
         fake = os.environ.get(ENV_FAKE, "") == "1"
-        config = ServerConfig(port=port, host=args.host, token=token, fake=fake)
+        config = ServerConfig(port=port, host=args.host, token=token, fake=fake, auto_exit=args.auto_exit)
         app = create_app(config)
         server = uvicorn.Server(uvicorn.Config(
             app, log_level="warning", access_log=False, timeout_graceful_shutdown=3, lifespan="on",
@@ -283,6 +292,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {url}", flush=True)
             if fake:
                 print(f"（{ENV_FAKE}=1: 本物の解析の代わりに偽のジョブを走らせます）", flush=True)
+            if args.auto_exit:
+                print("ブラウザの画面を閉じると、自動で終わります（解析中なら、終わってから）。", flush=True)
             print("終わるときは、画面の「終了」を押すか、このウィンドウで Ctrl+C を押してください。", flush=True)
             print("", flush=True)
             if not args.no_browser:
