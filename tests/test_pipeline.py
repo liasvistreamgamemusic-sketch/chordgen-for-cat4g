@@ -12,7 +12,7 @@ import pytest
 
 from chordgen import pipeline
 from chordgen.pipeline import PipelineOptions, StageError, analyze, run, safe_filename
-from test_pipeline_fakes import BTC_ONLY, HEARD_LINES, FakeFetchError, app_home, audio_file, fakes, make_fakes  # noqa: F401
+from test_pipeline_fakes import BTC_ONLY, FOUND_LYRICS, HEARD_LINES, FakeFetchError, app_home, audio_file, fakes, make_fakes  # noqa: F401
 
 CPU = BTC_ONLY
 
@@ -69,9 +69,9 @@ def test_default_uses_whole_song_model_and_hears_lyrics(fakes, audio_file):
     events = []
     result = analyze(audio_file, options=PipelineOptions(device="cpu"), on_progress=events.append)
     assert fakes.names() == ["probe_audio", "resolve_meta", "separate", "analyze_lead_sheet", "analyze_parts",
-                             "transcribe_lyrics", "align_lyrics"]
+                             "search_lyrics", "transcribe_lyrics", "align_lyrics"]
     assert [e.stage for e in events if e.status == "start"] == [
-        "probe", "separate", "leadsheet", "sections", "transcribe", "lyrics"]
+        "probe", "separate", "leadsheet", "sections", "search", "transcribe", "lyrics"]
     vocals, mix, _, _, cross_check = fakes.args_of("transcribe_lyrics")
     assert (vocals.name, mix, cross_check) == ("vocals.wav", audio_file, True)
     assert fakes.args_of("align_lyrics")[5] == [0.5, 1.0]  # 歌の音の出だしに寄せる
@@ -79,6 +79,41 @@ def test_default_uses_whole_song_model_and_hears_lyrics(fakes, audio_file):
     assert result.extras["analyzer.lyricsSource"] == "auto"
     assert [c.symbol for c in result.chords] == ["C/E", "G7(b9)"]
     assert [s.label for s in result.sections] == ["intro", "chorus"]
+
+
+def _found():
+    return types.SimpleNamespace(text=FOUND_LYRICS, url="https://lrclib.net/api/get/1")
+
+
+def test_found_lyrics_are_used_when_they_match(fakes, audio_file):
+    fakes.found = [_found()]
+    result = analyze(audio_file, options=PipelineOptions(device="cpu"))
+    assert [ln.text for ln in result.lyrics] == ["みつけた", "うた"]
+    assert fakes.args_of("transcribe_lyrics")[4] is False  # ほかの聞き取りとの照合は省く
+    assert result.extras["analyzer.lyricsSource"] == "found"
+    assert result.extras["analyzer.lyricsUrl"] == "https://lrclib.net/api/get/1"
+
+
+def test_found_lyrics_of_another_song_are_not_used(fakes, audio_file):
+    fakes.found, fakes.found_matches = [_found()], False
+    result = analyze(audio_file, options=PipelineOptions(device="cpu"))
+    assert [ln.text for ln in result.lyrics] == list(HEARD_LINES)
+    assert fakes.args_of("transcribe_lyrics")[4] is True
+    assert result.extras["analyzer.lyricsSource"] == "auto" and "analyzer.lyricsUrl" not in result.extras
+
+
+def test_search_failure_falls_back_to_hearing(fakes, audio_file):
+    fakes.fail["search_lyrics"] = OSError("offline")
+    result = analyze(audio_file, options=PipelineOptions(device="cpu"))
+    assert [ln.text for ln in result.lyrics] == list(HEARD_LINES)
+    assert result.extras["analyzer.skippedStages"] == ["search"]
+
+
+@pytest.mark.parametrize(("opts", "lyrics"), [(dict(find_lyrics=False), None), (dict(auto_lyrics=False), None),
+                                              (dict(), "そらに")])
+def test_no_search_when_not_wanted(fakes, audio_file, opts, lyrics):
+    analyze(audio_file, lyrics_text=lyrics, options=PipelineOptions(device="cpu", **opts))
+    assert "search_lyrics" not in fakes.names()
 
 
 def test_given_lyrics_win_over_hearing(fakes, audio_file):

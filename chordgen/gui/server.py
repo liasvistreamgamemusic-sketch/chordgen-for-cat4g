@@ -219,6 +219,7 @@ def parse_options(form) -> JobOptions:
         model=_choice_field(form, "model", CHORD_MODELS, d["model"], "コード認識のモデル"),
         keep_work=_bool_field(form, "keepWork", False, "作業ファイルを残すか"),
         auto_lyrics=_bool_field(form, "autoLyrics", d["autoLyrics"], "歌詞を聞き取るか"),
+        find_lyrics=_bool_field(form, "findLyrics", d["findLyrics"], "歌詞を検索するか"),
     )
     lang = _text_field(form, "language", limit=32)
     if lang is not None:

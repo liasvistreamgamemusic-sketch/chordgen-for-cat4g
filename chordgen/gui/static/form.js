@@ -158,6 +158,13 @@ export function renderAdvanced() {
       el("input", { type: "checkbox", id: "opt-auto-lyrics", checked: autoDefault, "aria-describedby": "opt-auto-lyrics-note" }),
       el("span", {}, "歌詞が空のとき、自動で聞き取る", autoDefault ? el("span", { class: "default-tag" }, "既定") : null)),
     el("p", { class: "hint", id: "opt-auto-lyrics-note" }, "切ると、歌詞が空の曲はコードだけの譜面になります。")));
+  const findDefault = d.findLyrics !== false;
+  body.append(el("div", { class: "field" },
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", id: "opt-find-lyrics", checked: findDefault, "aria-describedby": "opt-find-lyrics-note" }),
+      el("span", {}, "聞き取る前に、歌詞を検索する", findDefault ? el("span", { class: "default-tag" }, "既定") : null)),
+    el("p", { class: "hint", id: "opt-find-lyrics-note" },
+      "題名とアーティストだけを歌詞データベース LRCLIB に送って探します。曲と合わない歌詞は使いません。題名とアーティストを入れると見つかりやすくなります。")));
   body.append(el("div", { class: "field-pair" },
     el("div", { class: "field" },
       el("label", { class: "label", for: "opt-language" }, "歌詞の言語"),
@@ -176,6 +183,7 @@ export function renderAdvanced() {
     el("button", { type: "button", class: "btn btn-small btn-quiet", id: "opt-reset", onclick: () => { renderAdvanced(); announce("詳細な設定を既定に戻しました。"); } }, "既定に戻す")));
   $("opt-bars").addEventListener("input", () => clearFieldError($("opt-bars")));
   $("opt-auto-lyrics").addEventListener("change", renderLyricsNote);
+  $("opt-find-lyrics").addEventListener("change", renderLyricsNote);
   for (const r of document.querySelectorAll('input[name="model"]')) r.addEventListener("change", applyModelLimits);
   applyModelLimits();
   renderLyricsNote();
@@ -201,7 +209,10 @@ function applyModelLimits() {
 /** 歌詞の欄の説明。空のときにどうなるかは、詳細な設定で変わる。 */
 function renderLyricsNote() {
   const auto = $("opt-auto-lyrics").checked;
-  $("lyrics-empty-note").textContent = auto ? "空なら自動で聞き取ります。" : "空なら歌詞なしの譜面になります（詳細な設定で、自動の聞き取りを切っています）。";
+  const find = $("opt-find-lyrics");
+  find.disabled = !auto;
+  const how = find.checked ? "空なら歌詞を検索し、見つからなければ聞き取ります。" : "空なら自動で聞き取ります。";
+  $("lyrics-empty-note").textContent = auto ? how : "空なら歌詞なしの譜面になります（詳細な設定で、自動の聞き取りを切っています）。";
   $("extra-state").textContent = auto ? "空なら自動で決めます" : "歌詞の自動の聞き取りは切っています";
 }
 
@@ -277,6 +288,7 @@ async function onSubmit(e, onAccepted) {
     const v = checkedValue(name);
     if (v) fd.append(name, v);
   }
+  if ($("opt-find-lyrics")) fd.append("findLyrics", $("opt-find-lyrics").checked ? "true" : "false");
   if ($("opt-auto-lyrics")) fd.append("autoLyrics", $("opt-auto-lyrics").checked ? "true" : "false");
   if ($("opt-snap") && !$("opt-snap").disabled) fd.append("snap", $("opt-snap").checked ? "true" : "false");
   const lang = $("opt-language") ? $("opt-language").value.trim() : "";

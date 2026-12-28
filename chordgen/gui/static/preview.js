@@ -306,6 +306,11 @@ export function renderSong(doc, { canEdit }) {
       "聞き取った歌詞です。間違いが残ります。",
       canEdit ? "曲を聴きながら確かめて、「歌詞を直す」で直してください。" : "取り込んだあとに確かめてください。"));
   }
+  if (analyzerValue(song, "lyricsSource") === "found") {
+    node.append(el("p", { class: "auto-note" },
+      "LRCLIB で見つけた歌詞です。",
+      canEdit ? "違うところがあれば、「歌詞を直す」で直してください。" : "違うところがないか、取り込んだあとに確かめてください。"));
+  }
   node.append(renderLegend(builder.stats), body);
   const { lines, sections, reviews } = builder;
   return { node, model: { lines, sections, reviews, body } };

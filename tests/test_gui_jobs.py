@@ -336,7 +336,7 @@ def test_fake_job_writes_output(fake_manager, app_home):
     doc = json.loads((app_home / "output" / "偽の題名.cat4g.json").read_text(encoding="utf-8"))
     assert doc["song"]["title"] == "偽の題名" and doc["song"]["artist"] == "誰か"
     starts = [e["stage"] for e in d["events"] if e["type"] == "progress" and e["status"] == "start"]
-    assert starts == ["fetch", "probe", "separate", "leadsheet", "sections", "transcribe", "lyrics", "write"]
+    assert starts == ["fetch", "probe", "separate", "leadsheet", "sections", "search", "transcribe", "lyrics", "write"]
     assert starts == [x["stage"] for x in d["stages"]]  # 画面は、このジョブで走る段をここから知る
     assert any(e["type"] == "warning" for e in d["events"])
 

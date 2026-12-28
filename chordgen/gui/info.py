@@ -19,6 +19,7 @@ from chordgen.pipeline import (
     DEFAULT_CHORD_INPUT,
     DEFAULT_AUTO_LYRICS,
     DEFAULT_CHORD_MODEL,
+    DEFAULT_FIND_LYRICS,
     DEFAULT_SNAP,
     MAX_BARS_PER_LINE,
     STAGE_LABELS,
@@ -82,6 +83,7 @@ def static_info() -> dict[str, Any]:
             "language": None,
             "keepWork": False,
             "autoLyrics": DEFAULT_AUTO_LYRICS,
+            "findLyrics": DEFAULT_FIND_LYRICS,
         },
         "choices": {
             "chordInput": _choices(CHORD_INPUT_CHOICES, CHORD_INPUT_MODES),

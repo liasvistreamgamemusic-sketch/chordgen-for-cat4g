@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
         lyrics = Path(args.lyrics).read_text(encoding="utf-8-sig")
     opts = PipelineOptions(chord_input=args.chord_input, bass_mode=args.bass, snap=not args.no_snap,
                            chord_model=args.model, bars_per_line=args.bars_per_line,
-                           auto_lyrics=not args.no_auto_lyrics)
+                           auto_lyrics=not args.no_auto_lyrics, find_lyrics=not args.no_find_lyrics)
     if args.realign:
         stages = list(REALIGN_STAGES)
     else:

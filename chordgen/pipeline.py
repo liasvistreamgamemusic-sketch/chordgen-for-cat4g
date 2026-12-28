@@ -18,7 +18,7 @@ import unicodedata
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, get_args
+from typing import TYPE_CHECKING, Any, Callable, get_args
 
 from chordgen.types import (
     AlignedLine,
@@ -27,9 +27,13 @@ from chordgen.types import (
     ChordInputMode,
     KeySpan,
     SongParts,
+    TimedWord,
     TrackMeta,
     Transcript,
 )
+
+if TYPE_CHECKING:
+    from chordgen.lyrics_search import FoundLyrics
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +46,7 @@ DEFAULT_BASS_MODE: BassMode = "off"
 DEFAULT_SNAP = True
 DEFAULT_CHORD_MODEL = "tsumugi"
 DEFAULT_AUTO_LYRICS = True
+DEFAULT_FIND_LYRICS = True
 DEFAULT_BARS_PER_LINE = 4
 
 CHORD_INPUT_MODES: tuple[str, ...] = get_args(ChordInputMode)
@@ -62,6 +67,7 @@ STAGE_LABELS = {
     "snap": "拍にそろえる",
     "bass": "ベースで補正",
     "sections": "区間分け",
+    "search": "歌詞の検索",
     "transcribe": "歌詞の聞き取り",
     "lyrics": "歌詞の位置合わせ",
     "write": "書き出し",
@@ -78,6 +84,8 @@ class PipelineOptions:
     snap: bool = DEFAULT_SNAP
     chord_model: str = DEFAULT_CHORD_MODEL
     auto_lyrics: bool = DEFAULT_AUTO_LYRICS  # 歌詞が渡されなければ、音源から聞き取る
+    # 聞き取る前に、題名とアーティストで歌詞を検索する（聞き取りと合うものがあれば使う）。auto_lyrics のときだけ
+    find_lyrics: bool = DEFAULT_FIND_LYRICS
     # None は「必要なときだけ」（chord_input が original 以外、bass_mode が off 以外、歌詞を扱うとき）
     separate: bool | None = None
     lyrics_language: str | None = None
@@ -88,6 +96,9 @@ class PipelineOptions:
     @property
     def whole_song(self) -> bool:
         return self.chord_model == WHOLE_SONG_MODEL
+
+    def searches_lyrics(self, *, has_lyrics: bool) -> bool:
+        return self.auto_lyrics and self.find_lyrics and not has_lyrics
 
     def wants_lyrics(self, *, has_lyrics: bool) -> bool:
         return has_lyrics or self.auto_lyrics
@@ -342,6 +353,8 @@ def plan_stages(options: PipelineOptions, *, is_url: bool, has_lyrics: bool) -> 
             stages.append("snap")
         if options.bass_mode != "off":
             stages.append("bass")
+    if options.searches_lyrics(has_lyrics=has_lyrics):
+        stages.append("search")
     if options.wants_lyrics(has_lyrics=has_lyrics):
         stages += ["transcribe", "lyrics"]
     return stages
@@ -487,7 +500,14 @@ def _analyze(
 
                     chords = runner.run("bass", do_bass, optional=True, default=chords)
 
-        # 7. 歌詞。渡されなければ聞き取る。渡されたときも、時刻の手がかりを得るために一度聞き取る
+        # 7. 歌詞。渡されなければ検索し、合うものがなければ聞き取ったものを使う。
+        # 渡されたときや見つかったときも、時刻の手がかりを得るために一度は聞き取る
+        candidates: list[FoundLyrics] = []
+        chosen: FoundLyrics | None = None
+        if opts.searches_lyrics(has_lyrics=has_lyrics):
+            candidates = runner.run(
+                "search", lambda: _mod("lyrics_search").search_lyrics(meta, audio.duration_sec),
+                optional=True, default=candidates)
         aligned: list[AlignedLine] | None = None
         transcript: Transcript | None = None
         vocal_path = stems.paths.get("vocals", audio.path) if stems is not None else audio.path
@@ -496,15 +516,24 @@ def _analyze(
             aligned = lyrics_mod.plain_lines(lyrics) if lyrics else None  # 失敗しても歌詞の文字は残す（時刻なし）
             language = opts.lyrics_language or (
                 lyrics_mod.guess_language([line.text for line in aligned]) if aligned else None)
+
+            def needs_check(heard: list[TimedWord]) -> bool:
+                """聞き取りと合う歌詞が見つかっていれば、ほかの聞き取りとの照合は要らない。"""
+                nonlocal chosen
+                chosen = _mod("lyrics_search").choose(candidates, heard) if candidates else None
+                return chosen is None
+
             transcript = runner.run(
                 "transcribe",
                 lambda: _mod("transcribe").transcribe_lyrics(
-                    vocal_path, audio.path, device, language, cross_check=not has_lyrics),
+                    vocal_path, audio.path, device, language, cross_check=False if has_lyrics else needs_check),
                 optional=True,
             )
             if transcript is None:
                 runner.skip("lyrics", "歌詞を聞き取れませんでした")
             else:
+                if chosen is not None:
+                    aligned = lyrics_mod.plain_lines(chosen.text)
                 to_align = aligned or transcript.lines
                 found = transcript
                 aligned = runner.run(
@@ -528,11 +557,14 @@ def _analyze(
                 "lyricsLanguage": opts.lyrics_language,
                 "barsPerLine": opts.bars_per_line,
                 "autoLyrics": opts.auto_lyrics,
+                "findLyrics": opts.find_lyrics,
             },
             "analyzer.stageSeconds": dict(runner.seconds),
         }
         if aligned:
-            extras["analyzer.lyricsSource"] = "user" if has_lyrics else "auto"
+            extras["analyzer.lyricsSource"] = "user" if has_lyrics else "found" if chosen else "auto"
+        if aligned and chosen:
+            extras["analyzer.lyricsUrl"] = chosen.url
         if is_url:
             extras["analyzer.sourceUrl"] = meta.source_url or str(src)
         if runner.skipped:
@@ -659,6 +691,7 @@ def realign(song_id: str, lyrics_text: str, output_path: Path, *, device: str | 
     result.lyrics = runner.run("lyrics", lambda: lyrics.align_lyrics(
         vocals, lines, session.words, language, dev, session.onsets))
     result.extras["analyzer.lyricsSource"] = "user"
+    result.extras.pop("analyzer.lyricsUrl", None)
     path = _write(runner, result, session.bars_per_line, Path(output_path))
     sessions.write_result(song_id, session)
     return path

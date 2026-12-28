@@ -255,9 +255,10 @@ def transcribe_lyrics(
     device: str,
     language: str | None = None,
     *,
-    cross_check: bool = True,
+    cross_check: bool | Callable[[list[TimedWord]], bool] = True,
 ) -> Transcript:
     """歌詞を聞き取る。cross_check が False なら、ボーカルだけの Whisper だけで済ませる（時刻の手がかり用）。
+    関数なら、その 1 回目の結果を渡して、ほかの聞き取りとの照合が要るかを決めさせる。
 
     歌が見つからなければ lines は空。照合のための聞き取りが失敗したら、警告して残りだけで続ける。
     """
@@ -274,16 +275,15 @@ def transcribe_lyrics(
     try:
         segments, lang = _whisper_segments(model, vocals, language, BASE_BEAM_SIZE)
         chars = heard_chars(segments)
-        if chars and cross_check:
+        words = _to_words(chars)
+        check = bool(chars) and (cross_check(words) if callable(cross_check) else cross_check)
+        if check:
             second = _try("原曲での聞き取り", lambda: letters_only(
                 "".join(c.char for c in heard_chars(_whisper_segments(model, load_audio_16k(mix_path), lang)[0]))))
     finally:
         model = None
         release_gpu()
-    words = [TimedWord(c.char, c.start, c.start) for c in chars if is_timed_char(c.char)]
-    for w, nxt in zip(words, words[1:]):
-        w.end = max(w.start, nxt.start)
-    if not chars or not cross_check:
+    if not check:
         return Transcript(lines=to_lines(chars), words=words, language=lang)
 
     third = _try("Qwen3-ASR での聞き取り", lambda: _qwen_text(vocals, lang, device))
@@ -291,6 +291,13 @@ def transcribe_lyrics(
     letters = [c for c in chars if is_timed_char(c.char)]
     merged = merge_hearings(letters, second, third)
     return Transcript(lines=to_lines(_restore_marks(chars, merged)), words=words, language=lang)
+
+
+def _to_words(chars: Sequence[HeardChar]) -> list[TimedWord]:
+    words = [TimedWord(c.char, c.start, c.start) for c in chars if is_timed_char(c.char)]
+    for w, nxt in zip(words, words[1:]):
+        w.end = max(w.start, nxt.start)
+    return words
 
 
 def _restore_marks(original: Sequence[HeardChar], merged: Sequence[HeardChar]) -> list[HeardChar]:

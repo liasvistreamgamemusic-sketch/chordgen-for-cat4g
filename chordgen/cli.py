@@ -93,8 +93,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}", help="版を表示して終わります")
     p.add_argument("source", metavar="音源", nargs="?", help="音源ファイルのパスか URL（URL は media-dl で取得します）")
     p.add_argument("--lyrics", metavar="歌詞.txt", type=Path,
-                   help="歌詞のテキストファイル（UTF-8。BOM つきも可）。なければ音源から聞き取ります")
+                   help="歌詞のテキストファイル（UTF-8。BOM つきも可）。なければ検索し、見つからなければ音源から聞き取ります")
     p.add_argument("--no-auto-lyrics", action="store_true", help="歌詞のファイルがないとき、音源から聞き取らない")
+    p.add_argument("--no-find-lyrics", action="store_true",
+                   help="歌詞を LRCLIB で検索しない（検索では題名とアーティストだけを送ります）")
     p.add_argument("--realign", metavar="番号", help="解析済みの曲の歌詞を --lyrics に差し替えて合わせ直し、"
                                                    "-o のファイルを書き直す（画面用。番号は文書の analyzer.session）")
     p.add_argument("--keep-session", action="store_true",
@@ -402,6 +404,7 @@ def _main(args: argparse.Namespace, parser: argparse.ArgumentParser, out: _JsonE
         chord_model=args.model,
         lyrics_language=args.language,
         auto_lyrics=not args.no_auto_lyrics,
+        find_lyrics=not args.no_find_lyrics,
         keep_work=args.keep_work,
         bars_per_line=args.bars_per_line,
         work_dir=args.work_dir,

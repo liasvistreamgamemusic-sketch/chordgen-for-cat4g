@@ -35,6 +35,7 @@ from chordgen.types import (
 # 拍・コードを段ごとに解析する BTC 系の流れ（歌詞の聞き取りはしない）を試すときの条件
 BTC_ONLY = {"device": "cpu", "chord_model": "chordmini", "auto_lyrics": False}
 BTC_ARGS = ["--device", "cpu", "--model", "chordmini", "--no-auto-lyrics"]
+FOUND_LYRICS = "みつけた\nうた"
 HEARD_LINES = ("きこえた", "うた")
 
 
@@ -56,6 +57,8 @@ class FakeStages:
         self.fail: dict[str, BaseException] = {}
         self.progress_events: list[dict] = [{"type": "progress", "percent": 50.0}]
         self.written: list[Path] = []
+        self.found: list = []  # 歌詞の検索の結果
+        self.found_matches = True
 
     # ---- 記録 ----
     def names(self) -> list[str]:
@@ -181,11 +184,23 @@ class FakeStages:
             guess_language=lyrics_module.guess_language)
 
         def transcribe_lyrics(vocals_path, mix_path, device, language=None, *, cross_check=True):
-            f._hit("transcribe_lyrics", vocals_path, mix_path, device, language, cross_check)
+            heard = [TimedWord("き", 0.5, 0.6)]
+            check = cross_check(heard) if callable(cross_check) else cross_check
+            f._hit("transcribe_lyrics", vocals_path, mix_path, device, language, check)
             return Transcript(lines=[AlignedLine(t, [0.5] * len(t), [(0, 1)]) for t in HEARD_LINES],
-                              words=[TimedWord("き", 0.5, 0.6)], language=language or "ja")
+                              words=heard, language=language or "ja")
 
         mod("transcribe", transcribe_lyrics=transcribe_lyrics)
+
+        def search_lyrics(meta, duration):
+            f._hit("search_lyrics", meta, duration)
+            return list(f.found)
+
+        def choose(candidates, heard):
+            f._hit("choose", candidates, heard)
+            return candidates[0] if f.found_matches else None
+
+        mod("lyrics_search", search_lyrics=search_lyrics, choose=choose)
 
         def analyze_lead_sheet(audio_path, device):
             f._hit("analyze_lead_sheet", audio_path, device)

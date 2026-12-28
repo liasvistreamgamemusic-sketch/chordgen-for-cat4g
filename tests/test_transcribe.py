@@ -122,6 +122,13 @@ def test_transcribe_without_cross_check(fake_models, monkeypatch):
     assert T.transcribe_lyrics("vocals", "mix", "cpu", cross_check=False).lines[0].text == "てのおく"
 
 
+def test_cross_check_can_be_decided_by_first_hearing(fake_models):
+    seen = []
+    r = T.transcribe_lyrics("vocals", "mix", "cpu", cross_check=lambda words: seen.append(words) or False)
+    assert "".join(w.text for w in seen[0]) == "てのおく" and r.lines[0].text == "てのおく"
+    assert T.transcribe_lyrics("vocals", "mix", "cpu", cross_check=lambda words: True).lines[0].text == "ゆめのおく"
+
+
 def test_transcribe_survives_third_failure(fake_models, monkeypatch, caplog):
     def boom(*a):
         raise RuntimeError("qwen boom")

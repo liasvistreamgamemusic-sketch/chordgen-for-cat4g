@@ -30,6 +30,7 @@ from chordgen.pipeline import (
     DEFAULT_BASS_MODE,
     DEFAULT_CHORD_INPUT,
     DEFAULT_CHORD_MODEL,
+    DEFAULT_FIND_LYRICS,
     DEFAULT_SNAP,
     REALIGN_STAGES,
     STAGE_LABELS,
@@ -110,6 +111,7 @@ class JobOptions:
     keep_work: bool = False
     has_lyrics: bool = False
     auto_lyrics: bool = DEFAULT_AUTO_LYRICS
+    find_lyrics: bool = DEFAULT_FIND_LYRICS
 
     def to_api(self) -> dict[str, Any]:
         return {
@@ -122,6 +124,7 @@ class JobOptions:
             "keepWork": self.keep_work,
             "hasLyrics": self.has_lyrics,
             "autoLyrics": self.auto_lyrics,
+            "findLyrics": self.find_lyrics,
         }
 
     @classmethod
@@ -138,6 +141,7 @@ class JobOptions:
             pass
         o.keep_work = bool(d.get("keepWork", False))
         o.has_lyrics = bool(d.get("hasLyrics", False))
+        o.find_lyrics = bool(d.get("findLyrics", False))
         o.auto_lyrics = bool(d.get("autoLyrics", False))  # この項目がない古い記録では、聞き取りをしていない
         return o
 
@@ -146,6 +150,7 @@ class JobOptions:
             chord_input=self.chord_input,  # type: ignore[arg-type]
             bass_mode=self.bass,  # type: ignore[arg-type]
             snap=self.snap, chord_model=self.model, auto_lyrics=self.auto_lyrics,
+            find_lyrics=self.find_lyrics,
             lyrics_language=self.language, bars_per_line=self.bars_per_line,
         )
 
@@ -642,6 +647,8 @@ class JobManager:
             args.append("--no-snap")
         if not o.auto_lyrics:
             args.append("--no-auto-lyrics")
+        if not o.find_lyrics:
+            args.append("--no-find-lyrics")
         if o.language:
             args.append(f"--language={o.language}")
         # 「-」で始まる題名もオプションと取り違えないよう、= でつなぐ

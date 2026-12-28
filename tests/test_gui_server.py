@@ -157,13 +157,14 @@ def test_info(gui):
     assert d["device"] == {"kind": "cuda", "name": "Test GPU", "torchAvailable": True}
     assert d["mediaDlAvailable"] is True  # 偽のジョブのときは URL も試せる
     assert d["defaults"] == {"chordInput": "original", "bass": "off", "snap": True, "model": "tsumugi",
-                             "barsPerLine": 4, "language": None, "keepWork": False, "autoLyrics": True}
+                             "barsPerLine": 4, "language": None, "keepWork": False, "autoLyrics": True,
+                             "findLyrics": True}
     assert [c["value"] for c in d["choices"]["chordInput"]] == ["original", "no_drums", "no_drums_vocals", "boost_other"]
     assert [c["value"] for c in d["choices"]["bass"]] == ["off", "root_fix", "slash"]
     assert [c["value"] for c in d["choices"]["model"]] == ["tsumugi", "chordmini", "btc"]
     assert all(c["label"] and c["description"] for c in d["choices"]["bass"])
     assert [s["stage"] for s in d["stages"]] == ["fetch", "probe", "separate", "leadsheet", "beats", "chords",
-                                                  "key", "snap", "bass", "sections", "transcribe", "lyrics", "write"]
+                                                  "key", "snap", "bass", "sections", "search", "transcribe", "lyrics", "write"]
     assert d["limits"]["maxUploadBytes"] >= 1 << 30
 
 
@@ -184,7 +185,7 @@ def test_device_unknown_until_probed():
 def test_url_job_completes(gui, app_home):
     r = gui.client.post("/api/jobs", data={"url": "https://example.com/warn", "title": "題名", "artist": "人",
                                            "snap": "false", "bass": "slash", "barsPerLine": "2", "language": "ja",
-                                           "model": "chordmini", "autoLyrics": "false"})
+                                           "model": "chordmini", "autoLyrics": "false", "findLyrics": "false"})
     assert r.status_code == 201, r.text
     job_id = r.json()["id"]
     d = gui.wait(job_id)
@@ -192,7 +193,7 @@ def test_url_job_completes(gui, app_home):
     assert d["sourceKind"] == "url" and d["sourceName"] == "https://example.com/warn"
     assert d["options"] == {"chordInput": "original", "bass": "slash", "snap": False, "model": "chordmini",
                             "language": "ja", "barsPerLine": 2, "keepWork": False, "hasLyrics": False,
-                            "autoLyrics": False}
+                            "autoLyrics": False, "findLyrics": False}
     assert d["outputName"] == "題名.cat4g.json" and d["title"] == "題名" and d["artist"] == "人"
     assert d["createdAt"].endswith("Z") and d["startedAt"] and d["finishedAt"]
     assert any(e["type"] == "warning" for e in d["events"])

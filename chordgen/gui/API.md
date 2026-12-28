@@ -33,7 +33,7 @@
   "device": {"kind": "cuda" | "cpu" | "unknown", "name": "AMD Radeon RX 9070 XT" | null, "torchAvailable": true},
   "mediaDlAvailable": true,
   "defaults": {"chordInput": "original", "bass": "off", "snap": true, "model": "tsumugi",
-               "barsPerLine": 4, "language": null, "keepWork": false, "autoLyrics": true},
+               "barsPerLine": 4, "language": null, "keepWork": false, "autoLyrics": true, "findLyrics": true},
   "choices": {
     "chordInput": [{"value": "original", "label": "原音のまま", "description": "…"}, …],
     "bass": [{"value": "off", "label": "使わない", "description": "…"}, …],
@@ -56,10 +56,10 @@
 |---|---|
 | `file` | 音源ファイル。`url` とどちらか一方だけ |
 | `url` | `http://` か `https://` の URL |
-| `lyrics` | 歌詞のテキスト（任意。空なら `autoLyrics` に従って聞き取る） |
+| `lyrics` | 歌詞のテキスト（任意。空なら `autoLyrics` に従って聞き取る。その前に、`findLyrics` なら検索する） |
 | `title`, `artist` | 任意（300 文字まで） |
 | `chordInput`, `bass`, `model` | `choices` の `value` のどれか |
-| `snap`, `keepWork`, `autoLyrics` | `"true"` / `"false"`（`1`/`0`、`on`/`off` も可） |
+| `snap`, `keepWork`, `autoLyrics`, `findLyrics` | `"true"` / `"false"`（`1`/`0`、`on`/`off` も可） |
 | `language` | 歌詞の言語（例 `ja`）。空なら自動判定 |
 | `barsPerLine` | 1〜64 |
 
@@ -84,7 +84,7 @@
   "title": "曲名" | null,
   "artist": "名前" | null,
   "options": {"chordInput": "original", "bass": "off", "snap": true, "model": "tsumugi",
-              "language": null, "barsPerLine": 4, "keepWork": false, "hasLyrics": true, "autoLyrics": true},
+              "language": null, "barsPerLine": 4, "keepWork": false, "hasLyrics": true, "autoLyrics": true, "findLyrics": true},
   "createdAt": "…Z", "startedAt": "…Z" | null, "finishedAt": "…Z" | null,
   "queuePosition": 1 | null,
   "currentStage": {"stage": "chords", "label": "コード認識", "index": 3, "total": 6} | null,
@@ -151,7 +151,7 @@ queued ならキューから外し、running なら子プロセスをツリー�
 
 | 場所 | キー | 内容 |
 |---|---|---|
-| 曲 | `analyzer.lyricsSource` | `"auto"`（聞き取り）/ `"user"` |
+| 曲 | `analyzer.lyricsSource` | `"auto"`（聞き取り）/ `"found"`（検索。`analyzer.lyricsUrl` に取得元）/ `"user"` |
 | 区間 | `analyzer.key` | 区間のキー（例 `"F"`） |
 | 行 | `analyzer.uncertain` | 聞き取りが怪しい範囲 `[[開始, 終了), …]`（コードポイント） |
 | コード | `analyzer.confidence`、`analyzer.alternative` | 確信度（0〜1）と、0.7 未満のときの別の候補 |
