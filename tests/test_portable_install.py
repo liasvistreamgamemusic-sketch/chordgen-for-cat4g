@@ -330,8 +330,12 @@ def test_requirement_files_do_not_install_torch():
     for f in files:
         names |= set(inst.requirement_names(f.read_text(encoding="utf-8").splitlines()))
     assert not names & {"torch", "torchaudio", "torchvision"}
-    assert {"demucs", "beat-this", "librosa", "openai-whisper", "stable-ts", "mir-eval"} <= names
-    assert nodeps is None  # 今は --no-deps で入れるものはない
+    assert {"demucs", "beat-this", "librosa", "openai-whisper", "transformers", "nagisa", "mir-eval"} <= names
+    # 依存に git が要るものは、アーカイブを --no-deps で入れる。要る依存はほかのファイルにそろえておく
+    text = nodeps.read_text(encoding="utf-8")
+    assert set(inst.requirement_names(text.splitlines())) == {"sheetsage2-refined", "tsumugi-chords"}
+    assert "git+" not in text.split("sheetsage2-refined @", 1)[1]
+    assert {"numba", "scipy", "safetensors", "huggingface-hub", "mir-eval"} <= names
 
 
 def test_requirement_names():

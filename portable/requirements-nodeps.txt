@@ -1,3 +1,6 @@
 # 依存の宣言が torch の版と食い違うなど、依存を解決させたくないものだけを書く（pip install --no-deps で入れる）
 # ここに書いたものが要る依存は、ほかの requirements-*.txt に自分で書くこと
-# 例: some-package==1.2.3
+# コード・拍・キー・区間の解析。Tsumugi-Chords は依存を git+https で書いていて git が要るので、アーカイブで入れる
+# （要る依存 numba・scipy・safetensors・soundfile・huggingface_hub・mir_eval は、ほかの requirements-*.txt から入る）
+sheetsage2-refined @ https://github.com/anime-song/SheetSage2-Refined/archive/edb9e7562be134aac92d1eadf5bfe868453d9386.zip
+tsumugi-chords @ https://github.com/anime-song/Tsumugi-Chords/archive/755b1e2a3838853c66321dfe29a5fc2c7bf0c325.zip

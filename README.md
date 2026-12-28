@@ -1,11 +1,11 @@
 # chordgen（cat4g 用のコード譜の下書きを作るアプリ）
 
-曲の音源（ファイルか URL）を解析し、拍・キー・コードを推定して、cat4g に読み込める
-CaT4G Song Format v1 のファイル（`.cat4g.json`）を書き出します。歌詞のテキストを渡すと、
-Whisper で歌詞の各文字の時刻を求め、コードを歌詞の位置に置きます。
+曲の音源（ファイルか URL）を解析し、拍・キー・コード・区間（Aメロ、サビなど）を推定して、cat4g に
+読み込める CaT4G Song Format v1 のファイル（`.cat4g.json`）を書き出します。歌詞も音源から聞き取り、
+コードを歌詞の位置に置きます（歌詞のテキストを渡せば、それを使います）。
 
-出力は人が直す前提の下書きです（コード認識の正解率は三和音で 8 割弱）。cat4g の編集画面で、
-歌詞・コード・奏法を直して完成させてください。
+出力は人が直す前提の下書きです。コードにも聞き取った歌詞にも間違いが残ります。画面で曲を聴きながら
+歌詞を直し、cat4g の編集画面でコードと奏法を直して完成させてください。
 
 Windows のポータブル版です。Python・Node.js・PyTorch・モデルの重み・出力はすべてこのフォルダの中に置き、
 Windows に入れるのは GPU のドライバだけです。WSL は使いません。
@@ -15,7 +15,7 @@ Windows に入れるのは GPU のドライバだけです。WSL は使いませ
 | 項目 | 内容 |
 |---|---|
 | OS | Windows 11（AMD の ROCm 10.2.0 は Windows 11 25H2 が対象） |
-| ディスク | 約 10 GB（PyTorch と ROCm / CUDA の部品で数 GB、モデルの重みで数 GB） |
+| ディスク | 約 25 GB（PyTorch と ROCm / CUDA の部品で数 GB、モデルの重みで約 12 GB） |
 | ネット | 初回のセットアップと、モデルの重みの初回ダウンロードに要ります |
 | AMD の GPU | **AMD Software: Adrenalin Edition 26.11.2**（ROCm 10.2.0 の互換表で対応とされている版）。ROCm 7.2.1 に戻すときは 26.2.2 |
 | NVIDIA の GPU | ドライバ R595 以上を推奨（CUDA 13.2。CUDA 13.x の互換で 580 以上でも動きます）。Turing（RTX 20 / GTX 16）以降。ドライバを上げられないときは `setup.bat --cuda 12.6`（525 以上） |
@@ -42,8 +42,8 @@ Windows に入れるのは GPU のドライバだけです。WSL は使いませ
 | gfx1030 | Radeon RX 6800 / 6900 / 6950（ROCm 10.2.0 の互換表に Windows の対象としてある） |
 | gfx1151 / gfx1150 / gfx1152 / gfx1153 / gfx1103 | Ryzen AI Max（8060S など）/ Ryzen AI 9（890M・880M）/ Ryzen AI 7・5（860M・840M）/ Ryzen 7040・8040（780M など）の内蔵 GPU。840M は gfx1152 と gfx1153 の両方があるので `--amd-device` で指定 |
 
-開発に使っているのは RX 9070 XT（gfx1201）です。Demucs・ChordMini の BTC・Whisper が Windows の ROCm で
-動くかは、まだすべては確かめていません。
+開発に使っているのは RX 9070 XT（gfx1201、ROCm 10.2.0）で、既定の解析はこの GPU で最後まで動くことを
+確かめています（4 分の曲で 2〜3 分）。NVIDIA の GPU と ROCm 7.2.1 では確かめていません。
 
 ## 使い方
 
@@ -73,8 +73,15 @@ run.bat --gui --port 8800          :: ポートを指定する（使用中なら
 run.bat --gui --no-browser         :: ブラウザを自動で開かない
 ```
 
-セットアップを済ませた後に画面の部品（fastapi・uvicorn・python-multipart）が足されたので、前から使っている
-フォルダで「画面に要るライブラリが入っていません」と出たら、`setup.bat` をもう一度実行してください。
+前の版のフォルダに新しい版を上書きしたときは、`setup.bat` を一度実行してください（足りないライブラリだけを
+入れます）。「ライブラリが入っていません」と出たときも同じです。
+
+#### 聴きながら直す
+
+- 結果の画面で曲を再生すると、今のコードと歌詞が光ります。コードや文字を押すと、そこから再生します。
+- 聞き取りが怪しい歌詞と、確信度の低いコードには「要確認」の印が付き、順に移れます。
+- 「歌詞を直す」で直して合わせ直すと、同じファイルの歌詞と時刻だけを書き直します（コードはそのまま）。
+- このための控え（原曲・歌声・解析の結果）を `work\songs\` に、新しい 30 曲まで残します。結果を削除すると控えも消えます。
 
 ### コマンドライン
 
@@ -83,6 +90,8 @@ run.bat --gui --no-browser         :: ブラウザを自動で開かない
 ```bat
 run.bat 自作の曲.wav
 run.bat 自作の曲.wav --lyrics 歌詞.txt --title "曲名" --artist "名前"
+run.bat 自作の曲.wav --no-auto-lyrics    :: 歌詞を聞き取らず、コードだけを出す（速い）
+run.bat 自作の曲.wav --model chordmini   :: 前の版のモデルで解析する
 run.bat "https://example.com/watch?v=xxxx"
 ```
 
@@ -147,19 +156,33 @@ ffmpeg は media-dl と解析の側で同じものを使います。chordgen 自
 runtime\python\python.exe portable\check_outside_writes.py run -- run.bat 自作の曲.wav
 ```
 
+## 解析の仕組み
+
+1. Demucs で歌声を分ける。
+2. SheetSage2-Refined で拍・小節・キー・区間・歌のメロディを、Tsumugi-Chords でコードを解析する。
+3. 歌詞を 3 通り（歌声だけを Whisper、原曲を Whisper、歌声だけを Qwen3-ASR）で聞き取って突き合わせる。
+   2 つが一致すればそちらに直し、直した所と決まらない所に「要確認」の印を付ける。
+4. Qwen3-ForcedAligner で文字ごとの時刻を決め、近くに歌の音の出だしがあれば寄せる。
+
+歌詞を渡したときは、3 は時刻の手がかりを得るための 1 回だけになります。
+
 ## モデルの重み
 
-重みはリポジトリにも配布物にも入れず、初回の解析のときに自動でダウンロードします。
+重みはリポジトリにも配布物にも入れず、初回の解析のときに自動でダウンロードします（既定の解析で約 12 GB）。
 
 | モデル | 置き場所 | 取得元 | ライセンス |
 |---|---|---|---|
-| コード認識: ChordMini の BTC（CL full、`btc_model_best.pth`） | `models\chords\` | [ptnghia-j/ChordMini](https://github.com/ptnghia-j/ChordMini) | 重みのライセンスは明記されていない。元の BTC から作られているので **CC-BY-NC-SA 4.0（非商用）** として扱う |
+| コード: Tsumugi-Chords | `models\huggingface\` | [anime-song/Tsumugi-Chords](https://huggingface.co/anime-song/Tsumugi-Chords) | **CC BY-NC 4.0（非商用）** |
+| 拍・キー・区間・メロディ: SheetSage2-Refined | `models\huggingface\` | [anime-song/SheetSage2-Refined](https://huggingface.co/anime-song/SheetSage2-Refined) | **CC BY-NC 4.0（非商用）** |
+| 歌詞の聞き取り: Whisper large-v3 | `models\whisper\` | [openai/whisper](https://github.com/openai/whisper) | MIT |
+| 歌詞の聞き取り: Qwen3-ASR 1.7B | `models\huggingface\` | [Qwen/Qwen3-ASR-1.7B-hf](https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf) | Apache-2.0 |
+| 歌詞の位置合わせ: Qwen3-ForcedAligner 0.6B | `models\huggingface\` | [Qwen/Qwen3-ForcedAligner-0.6B-hf](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B-hf) | Apache-2.0 |
+| 前の版のモデル（`--model chordmini`）: ChordMini の BTC（CL full、`btc_model_best.pth`） | `models\chords\` | [ptnghia-j/ChordMini](https://github.com/ptnghia-j/ChordMini) | 重みのライセンスは明記されていない。元の BTC から作られているので **CC-BY-NC-SA 4.0（非商用）** として扱う |
 | コード認識（比較用）: 元の BTC（`btc_model_large_voca.pt`） | `models\chords\` | [jayg996/BTC-ISMIR19](https://github.com/jayg996/BTC-ISMIR19) | **CC-BY-NC-SA 4.0（非商用）** |
-| 拍・ダウンビート: Beat This! | `models\beat_this\` | [CPJKU/beat_this](https://github.com/CPJKU/beat_this) | 配布元で確認 |
+| 前の版のモデルで使う拍・ダウンビート: Beat This! | `models\beat_this\` | [CPJKU/beat_this](https://github.com/CPJKU/beat_this) | 配布元で確認 |
 | 音源分離: Demucs（HTDemucs） | `models\huggingface\` | [adefossez/demucs](https://github.com/adefossez/demucs) | 配布元で確認 |
-| 歌詞の位置合わせ: Whisper | `models\whisper\` | [openai/whisper](https://github.com/openai/whisper) | MIT |
 
-BTC と ChordMini の重みは非商用として扱い、商用には使わないでください。
+既定のコード・拍のモデルも、BTC と ChordMini も非商用です。商用には使わないでください。
 
 ## cat4g への読み込み
 

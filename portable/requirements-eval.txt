@@ -1,2 +1,2 @@
-# 精度の評価（python -m chordgen.eval）でだけ使う。scipy を引き込む
+# 精度の評価（python -m chordgen.eval）と、コードの解析（Tsumugi-Chords）で使う。scipy を引き込む
 mir_eval>=0.8
