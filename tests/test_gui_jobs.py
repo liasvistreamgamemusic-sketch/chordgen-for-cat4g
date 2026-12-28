@@ -133,7 +133,7 @@ def test_success_and_args(make_manager, tmp_path, app_home):
     assert "line1" in logs and "last line" in logs and "not json" in logs
 
     argv = json.loads(argv_file.read_text(encoding="utf-8"))
-    assert argv[:2] == ["--progress-json", "--chord-input"]
+    assert argv[:3] == ["--progress-json", "--keep-session", "--chord-input"]
     assert argv[-2:] == ["--", "https://example.com/v/1"]
     for a in ["--no-snap", "--language=ja", "--title=-始まりがハイフン", "--artist=私", f"--work-dir={job.work_dir}"]:
         assert a in argv
@@ -336,7 +336,8 @@ def test_fake_job_writes_output(fake_manager, app_home):
     doc = json.loads((app_home / "output" / "偽の題名.cat4g.json").read_text(encoding="utf-8"))
     assert doc["song"]["title"] == "偽の題名" and doc["song"]["artist"] == "誰か"
     starts = [e["stage"] for e in d["events"] if e["type"] == "progress" and e["status"] == "start"]
-    assert starts == ["fetch", "probe", "beats", "chords", "key", "snap", "write"]
+    assert starts == ["fetch", "probe", "separate", "leadsheet", "sections", "search", "transcribe", "lyrics", "write"]
+    assert starts == [x["stage"] for x in d["stages"]]  # 画面は、このジョブで走る段をここから知る
     assert any(e["type"] == "warning" for e in d["events"])
 
 
@@ -358,7 +359,7 @@ def test_fake_job_fails(fake_manager, tmp_path):
     audio = tmp_path / "fail.wav"
     audio.write_bytes(b"RIFF")
     d = _wait(m, m.submit(_job(m, str(audio))).id)
-    assert d["status"] == "failed" and d["error"]["stage"] == "chords"
+    assert d["status"] == "failed" and d["error"]["stage"] == "leadsheet"
 
 
 def test_fake_job_with_lyrics_and_separation(fake_manager, tmp_path):
@@ -367,10 +368,11 @@ def test_fake_job_with_lyrics_and_separation(fake_manager, tmp_path):
     audio.write_bytes(b"RIFF")
     lyrics = tmp_path / "lyrics.txt"
     lyrics.write_text("そらに\n", encoding="utf-8")
-    job = _job(m, str(audio), lyrics_path=lyrics, options=JobOptions(bass="root_fix", has_lyrics=True))
+    job = _job(m, str(audio), lyrics_path=lyrics, options=JobOptions(model="chordmini", bass="root_fix", has_lyrics=True))
     d = _wait(m, m.submit(job).id)
     starts = [e["stage"] for e in d["events"] if e["type"] == "progress" and e["status"] == "start"]
-    assert starts == ["probe", "separate", "beats", "chords", "key", "snap", "bass", "lyrics", "write"]
+    assert starts == ["probe", "separate", "beats", "chords", "key", "snap", "bass", "transcribe", "lyrics",
+                      "write"]
     assert d["outputName"] == "song.cat4g.json"
 
 

@@ -199,11 +199,11 @@ def test_line_with_few_accidental_matches_is_all_none():
     assert result[1].char_times == [2.0, 2.1, 2.2, 2.3, 2.4]
 
 
-def test_zero_duration_and_nan_words_are_ignored():
-    lines = ["Morning light"]
-    words = _chars([(" Morning", 10.0, 10.0), (" light", float("nan"), float("nan"))])
-    result = build_aligned_lines(lines, words)
-    assert result[0].char_times == [None] * len("Morning light")
+def test_nan_words_are_ignored_but_zero_duration_is_kept():
+    # Qwen の位置合わせは、短い文字を長さ 0 で返すことが多い。始まりの時刻は正しいので使う
+    words = _chars([("あさ", 10.0, 10.0), ("よる", float("nan"), float("nan"))])
+    result = build_aligned_lines(["あさ", "よる"], words)
+    assert [r.char_times for r in result] == [[10.0, 10.0], [None, None]]
 
 
 def test_no_words_at_all():

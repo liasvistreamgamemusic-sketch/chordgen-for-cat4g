@@ -13,6 +13,8 @@ from chordgen.types import (
     BeatGrid,
     ChordSegment,
     KeyEstimate,
+    KeySpan,
+    SongSection,
     TrackMeta,
 )
 
@@ -333,3 +335,67 @@ def test_lyric_line_before_first_chord():
     ln = doc["song"]["sections"][0]["lines"]
     assert ln[0]["lyrics"] == "らら" and ln[0]["measures"] == 2
     assert ln[0]["chords"][0]["bar"] == 2
+
+
+# ---- 区間 ----
+
+
+def _sectioned(sections, *, lyrics=None, key_spans=(), bpl=4):
+    r = make_result([(1.0, 17.0, "C:maj", 0.9)], make_grid(), lyrics=lyrics)
+    r.sections = [SongSection(*s) for s in sections]
+    r.key_spans = list(key_spans)
+    doc = build_document(r, bars_per_line=bpl)
+    check_invariants(doc, 4)
+    return doc["song"]["sections"]
+
+
+def test_sections_are_named_and_restart_bars():
+    # 1 小節 2 秒。イントロ 2 小節、A メロ 4 小節、サビ 2 小節
+    secs = _sectioned([(1.0, 5.0, "intro"), (5.0, 13.0, "verse"), (13.0, 17.0, "chorus")])
+    assert [s["name"] for s in secs] == ["イントロ", "Aメロ", "サビ"]
+    assert [sum(ln["measures"] for ln in s["lines"]) for s in secs] == [2, 4, 2]
+    assert all(s["lines"][0]["chords"][0]["bar"] == 1 for s in secs)
+    assert secs[1]["extensions"]["analyzer.sectionLabel"] == "verse"
+
+
+def test_same_sections_are_joined_and_silence_ignored():
+    secs = _sectioned([(0.0, 1.0, "silence"), (1.0, 5.0, "chorus"), (5.0, 9.0, "chorus"), (9.0, 17.0, "outro")])
+    assert [s["name"] for s in secs] == ["サビ", "アウトロ"]
+
+
+def test_section_key_is_the_longest_in_it():
+    eb, f = KeyEstimate("D#", "major"), KeyEstimate("F", "major")
+    secs = _sectioned([(1.0, 9.0, "verse"), (9.0, 17.0, "chorus")], key_spans=[KeySpan(0, 8.0, eb), KeySpan(8.0, 20, f)])
+    assert [s["extensions"]["analyzer.key"] for s in secs] == ["Eb", "F"]
+
+
+def test_pickup_line_belongs_to_next_section():
+    # サビは 9.0 秒から。2 行目は 1.5 拍早く歌い出すので、行は前の小節から始まるが、サビに入る
+    a = AlignedLine("あさひ", [1.0, 1.5, 2.0])
+    b = AlignedLine("ゆうひ", [8.25, 9.0, 9.5])
+    secs = _sectioned([(1.0, 9.0, "verse"), (9.0, 17.0, "chorus")], lyrics=[a, b])
+    assert [s["name"] for s in secs] == ["Aメロ", "サビ"]
+    assert [ln["lyrics"] for ln in secs[1]["lines"]][0] == "ゆうひ"
+
+
+def test_short_pickup_starts_line_at_next_bar():
+    # 半拍だけ早い歌い出しは、次の小節から始まる行にする（前のコードを書き直さない）
+    r = make_result([(1.0, 3.0, "C:maj", 0.9), (3.0, 5.0, "G:maj", 0.9)], make_grid(),
+                    lyrics=[AlignedLine("そら", [2.75, 3.0])])
+    doc = build_document(r)
+    check_invariants(doc, 4)
+    line = next(ln for ln in doc["song"]["sections"][0]["lines"] if ln["lyrics"])
+    assert [c["chord"] for c in line["chords"]] == ["G"]
+
+
+def test_uncertain_ranges_and_symbol():
+    line = AlignedLine("そらのうた", [1.0, 1.5, 2.0, 2.5, 3.0], [(1, 2), (4, 99)])
+    r = make_result([(1.0, 5.0, "C:7(b9)/3", 0.4)], make_grid(), lyrics=[line])
+    r.chords[0].symbol = "C7(b9)/E"
+    r.chords[0].extras = {"alternative": "Em"}
+    doc = build_document(r)
+    check_invariants(doc, 4)
+    out = doc["song"]["sections"][0]["lines"][0]
+    assert out["extensions"]["analyzer.uncertain"] == [[1, 2], [4, 5]]
+    assert out["chords"][0]["chord"] == "C7(b9)/E"
+    assert out["chords"][0]["extensions"]["analyzer.alternative"] == "Em"

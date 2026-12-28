@@ -1,13 +1,13 @@
 """歌詞の位置合わせ（処理の流れの 7）。
 
-利用者が渡した歌詞を音源に強制的に合わせ（forced alignment）、行ごとに各文字の時刻を返す。
-Whisper は純粋な PyTorch 実装の openai-whisper を使い（ROCm 版の torch でも動く）、
-位置合わせは stable-ts の ``model.align`` で行う。align で時刻が取れた文字が少ないときは、
-Whisper で書き起こして歌詞と文字単位で DP マッチングする方法も試し、時刻の取れた文字が
-多いほうを採る。faster-whisper（CTranslate2）は CUDA 専用なので使わない。
+歌詞の行と、聞き取り（chordgen.transcribe）で得たおおよその時刻から、各文字の時刻を決める。
+1. 歌詞と聞き取りを文字単位で照合し、行ごとのおおよその時刻を出す。
+2. 近い行を 25 秒以内にまとめ、その区間の歌声に Qwen3-ForcedAligner で文字を合わせる。
+   （曲全体を一度に合わせると、くり返しのある歌では大きくずれる）
+3. 歌のメロディの音の出だしが近くにあれば、そこへ寄せる。
+2 が使えないとき（対応しない言語など）は 1 の時刻を使う。
 
-torch・whisper・stable_whisper は align_lyrics() の中で読み込む。モデルに依存しない部分
-（split_lyrics_lines、guess_language、build_aligned_lines）は import だけで使える。
+torch などは関数の中で読み込む。モデルに依存しない部分は import だけで使える。
 """
 
 from __future__ import annotations
@@ -20,45 +20,40 @@ import sys
 import types
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from chordgen.types import AlignedLine
+from chordgen.types import AlignedLine, TimedWord
 
 log = logging.getLogger(__name__)
 
 # モデルの大きさ。引数 → 環境変数 → 既定の順に決める。
-# 既定は large-v3。turbo（large-v3-turbo）はデコーダが 4 層しかなく、単語の時刻の精度が
-# large-v3 より落ちるという報告がある。align はデコードを繰り返さないので large-v3 でも重くなく、
-# align は fp32 で動くが、重み（約 6GB）と作業領域を足しても VRAM 16GB に収まる
+# 既定は large-v3（turbo はデコーダが 4 層しかなく、単語の時刻の精度が落ちるという報告がある）
 WHISPER_MODEL_ENV = "CHORDGEN_WHISPER_MODEL"
 DEFAULT_WHISPER_MODEL = "large-v3"
 
 SAMPLE_RATE = 16000  # Whisper の入力
 
-# align で時刻の取れた文字の割合がこれより低いと、書き起こし + DP マッチングも試す
-FALLBACK_BELOW = 0.5
 # 時刻の取れた文字の割合がこれより低い行は、合わせ損ねとみなして全部 None にする。
-# 書き起こしとの照合で偶然一致した数文字だけに時刻が付くのと、歌われない行（注記など）に
-# align が詰め込んだ時刻を防ぐ。歌われた行は align ならほぼ全文字、書き起こしでも漢字と
-# かなの違いを除いて半分以上の文字が一致する
+# 聞き取りとの照合で、偶然一致した数文字だけに時刻が付くのを防ぐ。
+# 歌われた行なら、漢字とかなの違いを除いて半分以上の文字が一致する
 MIN_LINE_RATIO = 0.5
 MIN_LINE_RATIO_CHARS = 4  # この文字数より短い行には上の判定を使わない
-# 長さがこれ未満の単語は時刻が取れなかったものとみなす（stable-ts は失敗した単語を長さ 0 で返す）
-MIN_WORD_DUR = 1e-3
+
+QWEN_ALIGNER_REPO = "Qwen/Qwen3-ForcedAligner-0.6B-hf"
+QWEN_ALIGNER_REVISION = "c07281df297b9905d24a508279258cccf987a064"
+# Whisper の言語コード → Qwen の言語名（聞き取りと位置合わせの両方が対応する言語）
+QWEN_LANGUAGES = {
+    "ja": "Japanese", "en": "English", "zh": "Chinese", "yue": "Cantonese", "ko": "Korean", "fr": "French",
+    "de": "German", "it": "Italian", "pt": "Portuguese", "ru": "Russian", "es": "Spanish",
+}
+MAX_GROUP_SEC = 25.0  # 一度に合わせる長さ
+GROUP_MARGIN_SEC = 0.5  # 区間の前後に足す余白
+MIN_LINE_SEC = 1.0  # 時刻の分からない行に見込む最低の長さ
+SNAP_SEC = 0.1  # 歌の音の出だしがこの距離にあれば、そこへ寄せる
 # LCS の表の大きさの上限（int32 で約 100MB）。超えたら difflib で近似する
 _LCS_MAX_CELLS = 25_000_000
-
-
-@dataclass(frozen=True)
-class TimedWord:
-    """Whisper が返した単語（日本語ではトークン）1 つと、その開始・終了の時刻（秒）。"""
-
-    text: str
-    start: float
-    end: float
 
 
 # ---------------------------------------------------------------------------
@@ -95,12 +90,12 @@ def guess_language(lines: Sequence[str]) -> str | None:
     return None
 
 
-def _is_timed(ch: str) -> bool:
+def is_timed_char(ch: str) -> bool:
     """時刻を付ける文字か（文字・数字・結合記号）。空白・記号・絵文字は付けない。"""
     return unicodedata.category(ch)[0] in "LNM"
 
 
-def _key(ch: str) -> str:
+def char_key(ch: str) -> str:
     """照合用の正規化（NFKC、大文字小文字、カタカナ → ひらがな）。"""
     s = unicodedata.normalize("NFKC", ch).casefold()
     return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in s)
@@ -111,12 +106,12 @@ def _word_chars(words: Sequence[TimedWord]) -> tuple[list[str], list[float]]:
     keys: list[str] = []
     times: list[float] = []
     for w in words:
-        if not (w.end - w.start >= MIN_WORD_DUR):  # 長さ 0・NaN は時刻なし
+        if not w.end >= w.start:  # NaN や逆転は時刻なし
             continue
-        chars = [c for c in w.text if _is_timed(c)]
+        chars = [c for c in w.text if is_timed_char(c)]
         n = len(chars)
         for k, c in enumerate(chars):
-            keys.append(_key(c))
+            keys.append(char_key(c))
             times.append(w.start + (w.end - w.start) * k / n)
     return keys, times
 
@@ -220,9 +215,9 @@ def build_aligned_lines(lines: Sequence[str], words: Sequence[TimedWord]) -> lis
     lyr_keys: list[str] = []
     for li, text in enumerate(lines):
         for ci, ch in enumerate(text):
-            if _is_timed(ch):
+            if is_timed_char(ch):
                 pos.append((li, ci))
-                lyr_keys.append(_key(ch))
+                lyr_keys.append(char_key(ch))
 
     hyp_keys, hyp_times = _word_chars(words)
     times: list[float | None] = [None] * len(pos)
@@ -248,17 +243,6 @@ def build_aligned_lines(lines: Sequence[str], words: Sequence[TimedWord]) -> lis
     return [AlignedLine(text=text, char_times=ct) for text, ct in zip(lines, char_times)]
 
 
-def _timed_ratio(lines: Sequence[AlignedLine]) -> float:
-    """時刻を付ける文字のうち、時刻が取れた割合。"""
-    total = got = 0
-    for line in lines:
-        for ch, t in zip(line.text, line.char_times):
-            if _is_timed(ch):
-                total += 1
-                got += t is not None
-    return got / total if total else 0.0
-
-
 # ---------------------------------------------------------------------------
 # モデルを使う部分
 # ---------------------------------------------------------------------------
@@ -269,28 +253,14 @@ def resolve_model_name(model_name: str | None = None) -> str:
     return model_name or os.environ.get(WHISPER_MODEL_ENV) or DEFAULT_WHISPER_MODEL
 
 
-def _load_audio_16k(audio_path: Path) -> np.ndarray:
+def load_audio_16k(audio_path: Path) -> np.ndarray:
     """16kHz の float32 モノラルで読む（Whisper の入力。ffmpeg の CLI は使わない）。"""
-    try:
-        from chordgen.audio_io import load_mono
-    except ImportError:
-        load_mono = None
-    if load_mono is not None:
-        return np.ascontiguousarray(load_mono(Path(audio_path), SAMPLE_RATE), dtype=np.float32)
+    from chordgen.audio_io import load_mono
 
-    import soundfile as sf
-
-    data, sr = sf.read(str(audio_path), dtype="float32", always_2d=True)
-    mono = data.mean(axis=1)
-    if sr != SAMPLE_RATE:
-        import torch
-        import torchaudio.functional as AF
-
-        mono = AF.resample(torch.from_numpy(mono), sr, SAMPLE_RATE).numpy()
-    return np.ascontiguousarray(mono, dtype=np.float32)
+    return np.ascontiguousarray(load_mono(Path(audio_path), SAMPLE_RATE), dtype=np.float32)
 
 
-def _use_cpu_timing_kernels() -> None:
+def use_cpu_timing_kernels() -> None:
     """Whisper の DTW と median filter を CPU 版に固定する。
 
     GPU のときの Triton のカーネルは Windows・ROCm では入らないか動かないことがある。
@@ -309,133 +279,141 @@ def _use_cpu_timing_kernels() -> None:
     sys.modules["whisper.triton_ops"] = stub
 
 
-# 歌詞にかな・漢字・ハングルがないときに、音からの判定で選ばない言語
-_CJK_LANGS = frozenset({"ja", "zh", "yue", "ko"})
+def release_gpu() -> None:
+    """消したモデルの GPU のメモリを空ける。"""
+    import gc
 
-
-def _detect_language(model, audio: np.ndarray) -> str | None:
-    """音の大きい 30 秒の区間（最大 3 つ）で Whisper に言語を判定させる。
-
-    guess_language() が None のとき（歌詞にかな・漢字・ハングルがない）に使うので、
-    文字の合わない ja・zh・ko は候補から外す（日本人の歌う英語の歌詞が ja と判定されるのを防ぐ）。
-    """
     import torch
-    import whisper
 
-    win = 30 * SAMPLE_RATE
-    starts = list(range(0, max(len(audio) - win, 0) + 1, win // 2))
-    rms = [float(np.sqrt(np.mean(audio[s : s + win] ** 2) + 1e-12)) for s in starts]
-    chosen = [starts[i] for i in np.argsort(rms)[::-1][:3]]
-    total: dict[str, float] = {}
-    for s in chosen:
-        seg = whisper.pad_or_trim(torch.from_numpy(audio[s : s + win]))
-        mel = whisper.log_mel_spectrogram(seg, n_mels=model.dims.n_mels).to(model.device)
-        _, probs = model.detect_language(mel)
-        for lang, p in probs.items():
-            total[lang] = total.get(lang, 0.0) + float(p)
-    cands = {k: v for k, v in total.items() if k not in _CJK_LANGS}
-    return max(cands, key=cands.__getitem__) if cands else None
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
-def _words_of(result) -> list[TimedWord]:
-    """stable-ts の WhisperResult から単語の列を取り出す。"""
-    if result is None:
-        return []
-    words: list[TimedWord] = []
-    for seg in result.segments:
-        for w in seg.words or []:
-            if w.start is None or w.end is None:
+# ---------------------------------------------------------------------------
+# 位置合わせ
+# ---------------------------------------------------------------------------
+
+
+def line_windows(lines: Sequence[AlignedLine], duration: float) -> list[tuple[float, float]]:
+    """各行を歌っている、おおよその区間。時刻の分からない行は、前後の行の間を等分する。"""
+    known: list[tuple[float, float] | None] = []
+    for line in lines:
+        ts = [t for t in line.char_times if t is not None]
+        known.append((min(ts), max(ts)) if ts else None)
+    out: list[tuple[float, float]] = []
+    i = 0
+    while i < len(lines):
+        w = known[i]
+        if w is not None:
+            out.append(w)
+            i += 1
+            continue
+        j = i
+        while j < len(lines) and known[j] is None:
+            j += 1
+        a = out[-1][1] if out else 0.0
+        nxt = known[j] if j < len(lines) else None
+        b = max(nxt[0] if nxt else duration, a)
+        step = (b - a) / (j - i)
+        out += [(a + step * k, a + step * (k + 1)) for k in range(j - i)]
+        i = j
+    return out
+
+
+def group_lines(windows: Sequence[tuple[float, float]], max_sec: float = MAX_GROUP_SEC) -> list[tuple[int, int]]:
+    """続く行を、合わせて max_sec 以内になるようにまとめる（行の番号の範囲、終わりは含まない）。"""
+    groups: list[tuple[int, int]] = []
+    for i, (_, end) in enumerate(windows):
+        if groups and end - windows[groups[-1][0]][0] <= max_sec:
+            groups[-1] = (groups[-1][0], i + 1)
+        else:
+            groups.append((i, i + 1))
+    return groups
+
+
+def snap_to_onsets(lines: Sequence[AlignedLine], onsets: Sequence[float], width: float = SNAP_SEC) -> list[AlignedLine]:
+    """文字の時刻を、width 秒以内にある歌の音の出だしへ寄せる。前の文字より前には戻さない。"""
+    ordered = sorted(onsets)
+    prev = float("-inf")
+    out = []
+    for line in lines:
+        times: list[float | None] = []
+        for t in line.char_times:
+            if t is None:
+                times.append(None)
                 continue
-            words.append(TimedWord(text=w.word, start=float(w.start), end=float(w.end)))
+            k = bisect.bisect_left(ordered, t)
+            near = [o for o in ordered[max(0, k - 1): k + 1] if abs(o - t) <= width]
+            t = max(min(near, key=lambda o: abs(o - t)) if near else t, prev)
+            times.append(round(t, 3))
+            prev = t
+        out.append(AlignedLine(text=line.text, char_times=times, uncertain=list(line.uncertain)))
+    return out
+
+
+def _qwen_align(audio: np.ndarray, lines: Sequence[AlignedLine], language: str, device: str) -> list[TimedWord]:
+    import torch
+    from transformers import AutoModelForTokenClassification, AutoProcessor
+
+    processor = AutoProcessor.from_pretrained(QWEN_ALIGNER_REPO, revision=QWEN_ALIGNER_REVISION)
+    model = AutoModelForTokenClassification.from_pretrained(
+        QWEN_ALIGNER_REPO, revision=QWEN_ALIGNER_REVISION, use_kernels=False,
+        dtype=torch.float32 if device == "cpu" else torch.bfloat16,
+    ).to(device).eval()
+    windows = line_windows(lines, len(audio) / SAMPLE_RATE)
+    words: list[TimedWord] = []
+    for i, j in group_lines(windows):
+        a = max(0.0, windows[i][0] - GROUP_MARGIN_SEC)
+        b = max(windows[j - 1][1] + GROUP_MARGIN_SEC, a + MIN_LINE_SEC * (j - i))
+        clip = audio[int(a * SAMPLE_RATE): int(b * SAMPLE_RATE)]
+        if len(clip) < SAMPLE_RATE // 10:
+            continue
+        inputs, word_lists = processor.prepare_forced_aligner_inputs(
+            audio=clip, transcript="\n".join(line.text for line in lines[i:j]), language=language)
+        inputs = inputs.to(model.device, model.dtype)
+        with torch.inference_mode():
+            logits = model(**inputs).logits
+        found = processor.decode_forced_alignment(
+            logits=logits, input_ids=inputs["input_ids"], word_lists=word_lists,
+            timestamp_token_id=model.config.timestamp_token_id)[0]
+        words += [TimedWord(w["text"], a + float(w["start_time"]), a + float(w["end_time"])) for w in found]
     return words
 
 
 def align_lyrics(
-    audio_path: Path,
-    lyrics_text: str,
+    vocals_path: Path,
+    lines: Sequence[AlignedLine],
+    heard: Sequence[TimedWord],
+    language: str,
     device: str,
-    language: str | None = None,
-    *,
-    model_name: str | None = None,
+    onsets: Sequence[float] = (),
 ) -> list[AlignedLine]:
-    """歌詞のテキストを音源に位置合わせし、行ごとに各コードポイントの時刻を返す。
+    """歌詞の各文字の時刻を決める。lines の char_times は使わず、text と uncertain を引き継ぐ。
 
-    audio_path の音はそのまま使う。伴奏が大きいと合わせにくいので、Demucs の vocals を渡すか
-    どうかは呼び出し側（パイプライン）が決める。lyrics_text は行に分かれた歌詞で、空行は連の
-    区切りとして読み飛ばす（結果には含めない）。各行は行頭末の空白だけ除いて AlignedLine.text
-    になり、char_times は len(text) と同じ長さ。空白・記号と、合わせられなかった行は None。
-
-    language は Whisper の言語コード（"ja"・"en" など）。None なら歌詞の文字から推定し、
-    推定できなければ音から Whisper に判定させる。model_name を省くと環境変数
-    CHORDGEN_WHISPER_MODEL、それもなければ large-v3。重みは models_dir()/whisper に
-    初回にダウンロードする。
-
-    位置合わせ自体の失敗は例外にせず、時刻を None にして返す。ライブラリ・モデル・音源を
-    読み込めないとき（環境の問題）は例外を投げる。
+    heard は聞き取りの結果（Transcript.words）。歌詞を直した後の合わせ直しでも、同じものを渡せばよい。
     """
-    lines = split_lyrics_lines(lyrics_text)
     if not lines:
         return []
-    untimed = [AlignedLine(text=t, char_times=[None] * len(t)) for t in lines]
-
-    import stable_whisper
-    import torch
-
-    from chordgen.paths import models_dir
-
-    audio = _load_audio_16k(Path(audio_path))
-    if audio.size == 0:
-        return untimed
-
-    name = resolve_model_name(model_name)
-    download_root = models_dir() / "whisper"
-    download_root.mkdir(parents=True, exist_ok=True)
-    _use_cpu_timing_kernels()
-    log.info("Whisper %s を読み込む（%s）", name, device)
-    model = stable_whisper.load_model(name, device=device, download_root=str(download_root))
-    fp16 = device != "cpu"
-
-    try:
-        lang = language or guess_language(lines)
-        if lang is None:
-            try:
-                lang = _detect_language(model, audio)
-            except Exception:
-                log.warning("言語の判定に失敗した。en として扱う", exc_info=True)
-            lang = lang or "en"
-        log.info("歌詞の言語: %s", lang)
-
-        best = untimed
-        best_ratio = 0.0
+    texts = [line.text for line in lines]
+    rough = build_aligned_lines(texts, heard)
+    best = rough
+    name = QWEN_LANGUAGES.get(language)
+    if name is None:
+        log.warning("歌詞の言語（%s）は細かい位置合わせに対応していないので、おおよその時刻を使います", language)
+    else:
         try:
-            # align は fp32 で動く（fp16 の指定は受け付けない）
-            res = model.align(audio, "\n".join(lines), language=lang, verbose=None)
-            best = build_aligned_lines(lines, _words_of(res))
-            best_ratio = _timed_ratio(best)
-            log.info("align で時刻の取れた文字: %.0f%%", best_ratio * 100)
-        except Exception:
-            log.warning("stable-ts の align に失敗した。書き起こしで合わせる", exc_info=True)
+            fine = build_aligned_lines(texts, _qwen_align(load_audio_16k(vocals_path), rough, name, device))
+            best = [f if any(t is not None for t in f.char_times) else r for f, r in zip(fine, rough)]
+        except Exception as e:
+            log.warning("細かい位置合わせに失敗したので、おおよその時刻を使います: %s: %s", type(e).__name__, e)
+        finally:
+            release_gpu()
+    for line, src in zip(best, lines):
+        line.uncertain = list(src.uncertain)
+    return snap_to_onsets(best, onsets)
 
-        if best_ratio < FALLBACK_BELOW:
-            try:
-                res = model.transcribe(
-                    audio,
-                    language=lang,
-                    word_timestamps=True,
-                    regroup=False,
-                    condition_on_previous_text=False,
-                    verbose=None,
-                    fp16=fp16,
-                )
-                cand = build_aligned_lines(lines, _words_of(res))
-                cand_ratio = _timed_ratio(cand)
-                log.info("書き起こしで時刻の取れた文字: %.0f%%", cand_ratio * 100)
-                if cand_ratio > best_ratio:
-                    best, best_ratio = cand, cand_ratio
-            except Exception:
-                log.warning("書き起こしに失敗した", exc_info=True)
-        return best
-    finally:
-        del model
-        if device != "cpu" and torch.cuda.is_available():
-            torch.cuda.empty_cache()
+
+def plain_lines(lyrics_text: str) -> list[AlignedLine]:
+    """歌詞の文字だけの行（時刻なし）。"""
+    return [AlignedLine(text=t, char_times=[None] * len(t)) for t in split_lyrics_lines(lyrics_text)]

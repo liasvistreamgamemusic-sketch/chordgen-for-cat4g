@@ -19,7 +19,7 @@ QUALITY_MAP: dict[str, str] = {
     "min6": "m6",
     "maj6": "6",
     "min7": "m7",
-    "minmaj7": "mmaj7",  # 仕様の種類の書き方（m + maj7）に合わせる
+    "minmaj7": "mM7",  # cat4g は "mmaj7" を読めない
     "maj7": "maj7",
     "7": "7",
     "dim7": "dim7",

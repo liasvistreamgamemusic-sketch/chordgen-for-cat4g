@@ -32,7 +32,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import cookie_parser
 from starlette.staticfiles import StaticFiles
 
-from chordgen import paths
+from chordgen import paths, sessions
 from chordgen.gui import (
     ENV_FAKE,
     MAX_LYRICS_CHARS,
@@ -48,7 +48,6 @@ from chordgen.pipeline import (
     CHORD_INPUT_MODES,
     CHORD_MODELS,
     MAX_BARS_PER_LINE,
-    PipelineOptions,
     safe_filename,
 )
 
@@ -59,6 +58,7 @@ MAX_FIELD_BYTES = 4 * 1024 * 1024  # ファイル以外の欄（歌詞など）�
 MAX_TEXT_FIELD = 300  # 題名・アーティストの文字数の上限
 MAX_URL_LENGTH = 4096
 SSE_POLL_SEC = 0.2
+SONG_NOT_FOUND_MESSAGE = "この曲の控えがありません（古い結果か、控えが消えています）。"
 _LANGUAGE_RE = re.compile(r"^[A-Za-z][A-Za-z_-]{0,31}$")
 _SAFE_SUFFIX_RE = re.compile(r"^\.[A-Za-z0-9]{1,10}$")
 _STATE_CHANGING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -218,6 +218,8 @@ def parse_options(form) -> JobOptions:
         snap=_bool_field(form, "snap", d["snap"], "拍にそろえるか"),
         model=_choice_field(form, "model", CHORD_MODELS, d["model"], "コード認識のモデル"),
         keep_work=_bool_field(form, "keepWork", False, "作業ファイルを残すか"),
+        auto_lyrics=_bool_field(form, "autoLyrics", d["autoLyrics"], "歌詞を聞き取るか"),
+        find_lyrics=_bool_field(form, "findLyrics", d["findLyrics"], "歌詞を検索するか"),
     )
     lang = _text_field(form, "language", limit=32)
     if lang is not None:
@@ -234,8 +236,7 @@ def parse_options(form) -> JobOptions:
             raise FormError("INVALID_OPTION", f"1 行の小節数は 1〜{MAX_BARS_PER_LINE} にしてください: {n}")
         o.bars_per_line = n
     try:
-        PipelineOptions(chord_input=o.chord_input, bass_mode=o.bass, snap=o.snap, chord_model=o.model,
-                        lyrics_language=o.language, bars_per_line=o.bars_per_line).validate()
+        o.to_pipeline().validate()
     except ValueError as e:
         raise FormError("INVALID_OPTION", str(e)) from None
     return o
@@ -520,6 +521,67 @@ def create_app(config: ServerConfig) -> FastAPI:
         return StreamingResponse(stream(), media_type="text/event-stream; charset=utf-8",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
+    # ---- 曲の控え（再生と歌詞の合わせ直し）----
+    @app.get("/api/songs/{song_id}")
+    async def get_song(song_id: str):
+        try:
+            return await run_in_threadpool(sessions.describe, song_id)
+        except sessions.SessionNotFound:
+            return api_error(404, "SONG_NOT_FOUND", SONG_NOT_FOUND_MESSAGE)
+
+    @app.get("/api/songs/{song_id}/audio")
+    async def get_song_audio(song_id: str):
+        try:
+            path = sessions.audio_path(song_id)
+        except sessions.SessionNotFound:
+            return api_error(404, "SONG_NOT_FOUND", SONG_NOT_FOUND_MESSAGE)
+        return FileResponse(path, media_type="audio/flac", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/songs/{song_id}/lyrics", status_code=201)
+    async def realign_song(song_id: str, request: Request):
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return api_error(400, "BAD_BODY", "JSON のオブジェクトで送ってください。")
+        lyrics, output_name = body.get("lyrics"), body.get("outputName")
+        if not isinstance(lyrics, str) or not lyrics.strip():
+            return api_error(400, "EMPTY_LYRICS", "歌詞が空です。")
+        if len(lyrics) > MAX_LYRICS_CHARS:
+            return api_error(400, "LYRICS_TOO_LONG", f"歌詞が長すぎます（{MAX_LYRICS_CHARS} 文字まで）。")
+        try:
+            if not isinstance(output_name, str):
+                raise outputs_mod.BadName(output_name)
+            output = _resolve(output_name)
+        except outputs_mod.BadName:
+            return api_error(400, "BAD_NAME", "ファイル名が正しくありません。")
+        # 書き直す文書が、この曲のものであることを確かめる（別の曲を上書きしない）
+        if not output.is_file() or sessions.id_in_document(output) != song_id:
+            return api_error(400, "CANNOT_ALIGN", "この結果は、合わせ直す曲のものではありません。")
+        try:
+            song = await run_in_threadpool(sessions.describe, song_id)
+        except sessions.SessionNotFound:
+            return api_error(404, "SONG_NOT_FOUND", SONG_NOT_FOUND_MESSAGE)
+        if not song["canAlign"]:
+            return api_error(400, "CANNOT_ALIGN", "歌声の控えが無いので、合わせ直せません。もう一度解析してください。")
+        listed = outputs_mod.summarize(output) or {}
+        job_id = manager.new_id()
+        upload_dir = manager.upload_dir(job_id)
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        lyrics_path = upload_dir / "lyrics.txt"
+        lyrics_path.write_text(lyrics.replace("\r\n", "\n").replace("\r", "\n"), encoding="utf-8")
+        job = Job(id=job_id, source_kind="file", source="", source_name=listed.get("title") or output.name,
+                  options=JobOptions(has_lyrics=True), title=listed.get("title"), artist=listed.get("artist"),
+                  lyrics_path=lyrics_path, upload_dir=upload_dir, work_dir=manager.job_work_dir(job_id),
+                  output_path=str(output), output_name=output.name, song_id=song_id)
+        try:
+            manager.submit(job)
+        except RuntimeError as e:
+            shutil.rmtree(upload_dir, ignore_errors=True)
+            return api_error(400, "SHUTTING_DOWN", str(e))
+        return JSONResponse({"id": job.id, "job": manager.job_api(job.id)}, status_code=201)
+
     # ---- 出力 ----
     @app.get("/api/outputs")
     async def list_outputs():
@@ -549,10 +611,13 @@ def create_app(config: ServerConfig) -> FastAPI:
             return api_error(400, "BAD_NAME", "ファイル名が正しくありません。")
         if not p.is_file():
             return api_error(404, "OUTPUT_NOT_FOUND", "そのファイルはありません。")
+        song_id = sessions.id_in_document(p)
         try:
             p.unlink()
         except OSError as e:
             return api_error(500, "DELETE_FAILED", f"消せませんでした: {e}")
+        if song_id is not None:  # 再生と合わせ直しのための控えも消す
+            await run_in_threadpool(sessions.remove, song_id)
         return {"deleted": name}
 
     @app.post("/api/open-folder")

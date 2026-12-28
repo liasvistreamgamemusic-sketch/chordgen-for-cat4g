@@ -1,0 +1,360 @@
+/* 結果の側: 再生・譜面・歌詞の編集・出力の一覧。色や書体の変数は app.css にある。 */
+
+/* ---- 出力の一覧 ---- */
+
+.out-list { list-style: none; margin: 0; padding: 0; }
+.out-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.4fr) 4.5em 3.5em 9.5em;
+  gap: 10px;
+  align-items: baseline;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.out-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.out-head { cursor: default; color: var(--muted); padding-top: 0; }
+.out-head > span { font-size: 12px; }
+button.out-row:hover { background: var(--surface-2); }
+button.out-row[aria-current="true"] { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.out-title { font-weight: 600; }
+.out-artist { color: var(--muted); }
+.num { font-variant-numeric: tabular-nums; text-align: right; }
+.out-date { color: var(--muted); font-size: 12.5px; }
+@media (max-width: 640px) {
+  .out-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
+  .out-head { display: none; }
+  .out-row > .out-artist { grid-column: 1; grid-row: 2; font-size: 12.5px; }
+  .out-row > .out-title { grid-column: 1; grid-row: 1; }
+  .out-row > .num { grid-column: 2; grid-row: 1; }
+  .out-row > .num:nth-child(4) { display: none; }
+  .out-row > .out-date { grid-column: 2; grid-row: 2; }
+}
+
+/* ---- プレビュー（cat4g の閲覧画面に寄せる） ---- */
+
+.preview[aria-busy="true"] { opacity: 0.5; }
+.song-head { border-bottom: 1px solid var(--line); padding-bottom: 12px; margin-bottom: 10px; }
+.song-title { margin: 0; font-size: 22px; line-height: 1.35; font-weight: 700; overflow-wrap: anywhere; }
+.song-artist { margin: 2px 0 10px; color: var(--muted); }
+.song-meta { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0; }
+.meta-item { display: flex; align-items: baseline; gap: 6px; }
+.meta-item dt { color: var(--muted); font-size: 12px; }
+.meta-item dd { margin: 0; font-family: var(--font-chord); font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.legend {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px;
+  font-size: 12.5px; color: var(--muted);
+  margin: 0 0 8px;
+}
+.legend-title { color: var(--ink); font-weight: 600; }
+.legend-item { display: inline-flex; align-items: center; gap: 2px; font-variant-numeric: tabular-nums; }
+.legend-note { flex-basis: 100%; }
+.legend .swatch { position: static; margin: 0 5px 0 0; padding-top: 0; }
+.chord.swatch { font-size: 13px; }
+.g.swatch { color: var(--ink); }
+.auto-note {
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-radius: 4px;
+}
+
+.song-body { --lyric-size: 18px; }
+.sec { margin: 26px 0 0; }
+.sec:first-child { margin-top: 14px; }
+.sec-head { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; }
+.sec-head::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.sec-key { font-weight: 600; color: var(--chord); font-size: 13.5px; }
+.sec-name {
+  display: inline-flex; align-items: baseline; gap: 6px;
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.4;
+  font-weight: 700;
+  color: var(--ink);
+}
+.sec-repeat { font-family: var(--font-chord); color: var(--muted); font-weight: 600; }
+
+.line { margin: 2px 0 6px; }
+
+.chord {
+  position: absolute;
+  top: 0;
+  z-index: 1; /* 長いコード名の右側が、次の文字の箱に隠れて押せなくなるのを防ぐ */
+  font-family: var(--font-chord);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--chord);
+  white-space: nowrap;
+  padding: 0 2px;
+  margin-left: -2px;
+  border-radius: 3px;
+  letter-spacing: 0.01em;
+  cursor: default;
+}
+.chord.conf-mid {
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+  text-decoration: underline dotted var(--warn-line) 2px;
+  text-underline-offset: 2px;
+}
+.chord.conf-low {
+  color: var(--bad-ink);
+  background: var(--bad-bg);
+  text-decoration: underline solid var(--bad-line) 2px;
+  text-underline-offset: 2px;
+}
+.chord.conf-none { color: var(--muted); }
+.song-body .chord { cursor: pointer; }
+.song-body .chord:hover { box-shadow: inset 0 0 0 1px currentColor; }
+
+/* 歌詞のある行: 書記素ごとの箱。コードは箱の上に乗る */
+.line-lyric {
+  font-family: var(--font-lyric);
+  font-size: var(--lyric-size);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.g {
+  display: inline-block;
+  position: relative;
+  padding-top: 1.3em;
+  white-space: pre;
+  vertical-align: bottom;
+}
+.g-space { min-width: 0.3em; }
+.g-pad { color: transparent; }
+.song-body .g:not(.g-pad) { cursor: pointer; }
+.song-body .g:not(.g-pad):hover { background: linear-gradient(var(--surface-2), var(--surface-2)) bottom / 100% 1.5em no-repeat; }
+
+/* 聞き取りが怪しい文字: 波線。コードの印（実線・点線）とは線の形で見分けられる */
+.is-unsure {
+  background: linear-gradient(var(--warn-bg), var(--warn-bg)) bottom / 100% 1.45em no-repeat;
+  text-decoration: underline wavy var(--warn-line) 1.5px;
+  text-underline-offset: 4px;
+}
+
+/* 再生している場所。行は地の色、コードと文字は反転 */
+.line.is-now { background: var(--accent-soft); box-shadow: 0 0 0 4px var(--accent-soft); border-radius: 2px; }
+.chord.is-now { background: var(--accent); color: var(--accent-ink); text-decoration: none; }
+.g.is-now { color: var(--accent-ink); }
+.song-body .g.is-now, .song-body .g.is-now:hover { background: linear-gradient(var(--accent), var(--accent)) bottom / 100% 1.45em no-repeat; }
+.is-reviewing { outline: 2px solid var(--ink); outline-offset: 1px; border-radius: 3px; }
+
+/* 歌詞のない行: 小節の枠に拍の目盛り */
+.line-bars {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: 6px;
+  max-width: 64em;
+}
+.bar {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 8.5em;
+  height: 2.1em;
+  border-left: 1.5px solid var(--line-strong);
+  background-image: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px calc(100% / var(--beats, 4)));
+  background-size: 100% 5px;
+  background-repeat: no-repeat;
+  background-position: 0 100%;
+}
+.bar:last-child { border-right: 1.5px solid var(--line-strong); }
+.bar > .chord { top: 0.25em; margin-left: 4px; }
+.bar-extra { border-left-style: dashed; }
+.bar-extra > .chord { position: static; margin-right: 6px; }
+
+.line-free {
+  --beat-w: 1.9em;
+  position: relative;
+  height: 1.8em;
+  width: calc(var(--span, 4) * var(--beat-w));
+  max-width: 100%;
+}
+
+/* ---- 再生の帯（結果を見ている間、画面の上に貼り付く） ---- */
+
+.deck {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  margin: 0 -18px 14px;
+  padding: 8px 18px;
+  background: var(--surface);
+  border-block: 1px solid var(--line);
+}
+.player { display: flex; align-items: center; gap: 8px; }
+.player.is-off .player-track, .player.is-off .player-clock { opacity: 0.45; }
+.play-btn {
+  flex: none;
+  width: 40px; height: 40px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+.play-btn:hover { background: var(--accent-hover); }
+.play-btn:active { transform: scale(0.95); }
+.play-btn:disabled { background: var(--line-strong); color: var(--surface); cursor: not-allowed; transform: none; }
+.play-btn svg { width: 24px; height: 24px; fill: currentColor; }
+.play-btn .icon-pause, .play-btn.is-playing .icon-play { display: none; }
+.play-btn.is-playing .icon-pause { display: block; }
+.skip-btn { padding: 3px 8px; font-variant-numeric: tabular-nums; }
+.player-clock { flex: none; min-width: 6.2em; text-align: center; font-variant-numeric: tabular-nums; font-weight: 600; }
+.player-total { color: var(--muted); font-weight: 400; }
+.player-track { --thumb: 16px; position: relative; flex: 1 1 120px; min-width: 80px; display: flex; align-items: center; }
+.player-marks { position: absolute; inset: 0 calc(var(--thumb) / 2); pointer-events: none; }
+.player-marks span {
+  position: absolute;
+  left: calc(var(--at) * 100%); top: 50%;
+  width: 1px; height: 14px; margin-top: -7px;
+  background: var(--line-strong);
+}
+#player-seek {
+  position: relative;
+  appearance: none;
+  width: 100%; height: 24px; margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+#player-seek:disabled { cursor: not-allowed; }
+#player-seek::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--accent) calc(var(--played, 0) * 100%), var(--line-strong) 0);
+}
+#player-seek::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--thumb); height: var(--thumb); margin-top: -6px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--surface);
+}
+.player-speed select { width: auto; padding: 3px 6px; font-size: 13px; }
+.follow-btn { min-width: 6.4em; color: var(--muted); }
+.follow-btn.is-off:not(:disabled) { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.follow-btn.is-off:not(:disabled):hover { background: var(--accent-hover); }
+.player-reason { margin: 6px 0 0; color: var(--ink); font-size: 13px; }
+
+.toc { position: relative; display: flex; gap: 2px; margin: 6px 0 0; overflow-x: auto; scrollbar-width: none; }
+.toc-item {
+  flex: none;
+  padding: 3px 9px;
+  border: 0; border-bottom: 2px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font: inherit; font-size: 13px;
+  cursor: pointer;
+}
+.toc-item:hover { background: var(--surface-2); }
+.toc-item:focus-visible { outline-offset: -2px; }
+.toc-item[aria-current="true"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.toc-time { margin-left: 5px; color: var(--muted); font-size: 11.5px; font-weight: 400; font-variant-numeric: tabular-nums; }
+
+.strip { display: flex; align-items: center; gap: 6px 12px; margin-top: 7px; }
+.strip-text { flex: 1 1 0; min-width: 0; margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; font-size: 13px; }
+.strip-text.is-idle { color: var(--muted); }
+.strip-count { font-weight: 700; font-variant-numeric: tabular-nums; }
+.strip-label { color: var(--muted); }
+.strip-chord { font-family: var(--font-chord); font-size: 15px; }
+.strip-actions { flex: none; display: flex; gap: 6px; }
+.is-editing #edit-open { display: none; }
+.edit-reason { margin: -6px 0 12px; }
+.leave-confirm { display: flex; margin: 0 0 8px; }
+
+/* ---- 歌詞を直す ---- */
+
+.editor {
+  --edit-size: 16px;
+  --edit-line: 28px;
+  --edit-pad: 8px;
+}
+.edit-pane {
+  display: flex;
+  height: max(260px, calc(100dvh - 330px));
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.edit-pane:focus-within { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+.edit-gutter-wrap { flex: none; width: 66px; overflow: hidden; border-right: 1px solid var(--line); background: var(--surface-2); }
+.edit-field { position: relative; flex: 1; min-width: 0; }
+.edit-mirror-wrap { position: absolute; inset: 0; overflow: hidden; }
+#edit-gutter, #edit-mirror { padding: var(--edit-pad) 0; }
+#edit-mirror { min-width: 100%; width: max-content; }
+.edit-row { height: var(--edit-line); line-height: var(--edit-line); }
+#edit-mirror .edit-row {
+  padding: 0 10px;
+  font-family: var(--font-lyric);
+  font-size: var(--edit-size);
+  white-space: pre;
+  color: transparent;
+}
+#edit-mirror .edit-row.is-now, #edit-gutter .edit-row.is-now { background: var(--accent-soft); }
+#edit-mirror mark { color: transparent; background: var(--warn-bg); text-decoration: underline wavy var(--warn-line) 1.5px; text-underline-offset: 4px; }
+#lyrics-edit {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%; min-height: 0;
+  padding: var(--edit-pad) 10px;
+  border: 0; border-radius: 0;
+  background: transparent;
+  font-size: var(--edit-size);
+  line-height: var(--edit-line);
+  white-space: pre;
+  resize: none;
+  outline: none;
+}
+.is-running #lyrics-edit { color: var(--muted); }
+.gutter-btn {
+  width: 100%; height: 100%;
+  padding: 0 8px;
+  border: 0; background: transparent;
+  color: var(--muted);
+  font: inherit; font-size: 12.5px; line-height: inherit; text-align: right;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.gutter-btn:hover { color: var(--accent); text-decoration: underline; }
+.is-now .gutter-btn { color: var(--accent); font-weight: 700; }
+.gutter-mark { float: left; color: var(--warn-ink); font-weight: 700; }
+.edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.edit-state { color: var(--muted); font-size: 13px; }
+.edit-progress { margin-top: 12px; font-variant-numeric: tabular-nums; font-weight: 600; }
+.edit-progress-bar { display: block; height: 4px; margin-top: 6px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.edit-progress-bar > span { display: block; height: 100%; background: var(--accent); transform-origin: 0 50%; transform: scaleX(var(--done, 0)); }
+.edit-progress-bar.is-unknown > span { transform: scaleX(0.3); }
+@media (prefers-reduced-motion: no-preference) {
+  .edit-progress-bar.is-unknown > span { animation: edit-wait 1.4s ease-in-out infinite alternate; }
+  @keyframes edit-wait { to { transform: translateX(70%) scaleX(0.3); } }
+}
+kbd {
+  padding: 0 4px;
+  border: 1px solid var(--line-strong); border-radius: 3px;
+  background: var(--surface-2);
+  font: inherit; font-size: 11.5px;
+}
+
+@media (max-width: 640px) {
+  .player { flex-wrap: wrap; justify-content: center; row-gap: 2px; }
+  .player-track { order: -1; flex-basis: 100%; }
+  .player { gap: 5px; }
+  .player-total { display: none; }
+  .player-clock { min-width: 2.8em; }
+  .strip { flex-wrap: wrap; }
+  .strip-text { flex-basis: 100%; }
+  .strip-actions { width: 100%; }
+  #review-next { flex: 1; }
+  .deck .follow-btn { min-width: 0; }
+  .edit-pane { height: max(240px, calc(100dvh - 400px)); }
+  .edit-gutter-wrap { width: 56px; }
+}

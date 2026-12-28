@@ -32,12 +32,12 @@
   "version": "0.1.0",
   "device": {"kind": "cuda" | "cpu" | "unknown", "name": "AMD Radeon RX 9070 XT" | null, "torchAvailable": true},
   "mediaDlAvailable": true,
-  "defaults": {"chordInput": "original", "bass": "off", "snap": true, "model": "chordmini",
-               "barsPerLine": 4, "language": null, "keepWork": false},
+  "defaults": {"chordInput": "original", "bass": "off", "snap": true, "model": "tsumugi",
+               "barsPerLine": 4, "language": null, "keepWork": false, "autoLyrics": true, "findLyrics": true},
   "choices": {
     "chordInput": [{"value": "original", "label": "原音のまま", "description": "…"}, …],
     "bass": [{"value": "off", "label": "使わない", "description": "…"}, …],
-    "model": [{"value": "chordmini", "label": "ChordMini（BTC・CL full）", "description": "…"}, …]
+    "model": [{"value": "tsumugi", "label": "Tsumugi-Chords", "description": "…"}, …]
   },
   "stages": [{"stage": "fetch", "label": "音源の取得"}, …],
   "limits": {"maxUploadBytes": 1073741824, "maxLyricsChars": 200000, "maxBarsPerLine": 64},
@@ -48,8 +48,7 @@
 - `device` は、起動のあと別スレッドで子プロセスに torch を読み込ませて調べる（サーバーには torch を読み込まない）。
   分かるまでは `{"kind": "unknown", "name": null, "torchAvailable": false}`。画面はしばらくして取り直す。
 - `mediaDlAvailable` は `chordgen.fetch.find_media_dl` で判定する（偽のジョブのときは常に true）。
-- `stages` は `plan_stages` が出しうる全段（fetch, probe, separate, beats, chords, key, snap, bass, lyrics, write）。
-  実際に走る段はジョブごとに違う（progress の `index` / `total` を見る）。
+- `stages` は `plan_stages` が出しうる全段。実際に走る段はジョブごとに違う（Job の `stages` を見る）。
 
 ## POST /api/jobs（multipart/form-data）
 
@@ -57,10 +56,10 @@
 |---|---|
 | `file` | 音源ファイル。`url` とどちらか一方だけ |
 | `url` | `http://` か `https://` の URL |
-| `lyrics` | 歌詞のテキスト（任意。空なら歌詞なし） |
+| `lyrics` | 歌詞のテキスト（任意。空なら `autoLyrics` に従って聞き取る。その前に、`findLyrics` なら検索する） |
 | `title`, `artist` | 任意（300 文字まで） |
 | `chordInput`, `bass`, `model` | `choices` の `value` のどれか |
-| `snap`, `keepWork` | `"true"` / `"false"`（`1`/`0`、`on`/`off` も可） |
+| `snap`, `keepWork`, `autoLyrics`, `findLyrics` | `"true"` / `"false"`（`1`/`0`、`on`/`off` も可） |
 | `language` | 歌詞の言語（例 `ja`）。空なら自動判定 |
 | `barsPerLine` | 1〜64 |
 
@@ -76,13 +75,16 @@
 ```json
 {
   "id": "c1e255572695",
+  "kind": "analyze" | "realign",
+  "songId": "0a1b2c3d4e5f" | null,
+  "stages": [{"stage": "probe", "label": "音源の読み込み"}, …],
   "status": "queued" | "running" | "done" | "failed" | "cancelled",
   "sourceName": "私の曲.wav",
   "sourceKind": "file" | "url",
   "title": "曲名" | null,
   "artist": "名前" | null,
-  "options": {"chordInput": "original", "bass": "off", "snap": true, "model": "chordmini",
-              "language": null, "barsPerLine": 4, "keepWork": false, "hasLyrics": true},
+  "options": {"chordInput": "original", "bass": "off", "snap": true, "model": "tsumugi",
+              "language": null, "barsPerLine": 4, "keepWork": false, "hasLyrics": true, "autoLyrics": true, "findLyrics": true},
   "createdAt": "…Z", "startedAt": "…Z" | null, "finishedAt": "…Z" | null,
   "queuePosition": 1 | null,
   "currentStage": {"stage": "chords", "label": "コード認識", "index": 3, "total": 6} | null,
@@ -91,6 +93,8 @@
 }
 ```
 
+- `kind` が realign のものは歌詞の合わせ直し（`songId` は対象の曲の控え）。
+- `model` が `tsumugi` のとき、`chordInput`・`bass`・`snap` は使わない。
 - `queuePosition` は queued のときだけ。1 が次に走るもの。
 - `title` は指定したもの。指定がなければ null で、解析が終わると書き出した文書の題名になる。
 - `currentStage` は最後に始まった段（終わった後も残る）。
@@ -131,6 +135,27 @@
 queued ならキューから外し、running なら子プロセスをツリーごと止めて cancelled にする（running の止まり方は非同期。
 返り値の Job はまだ running のことがあるので、status イベントか GET で確かめる）。
 返り値は 200 で Job。終わったジョブは 409 `NOT_CANCELLABLE`、ないときは 404。
+
+## 曲の控え: /api/songs/{songId}
+
+解析した曲の再生と、歌詞の合わせ直しに使う。`songId` は文書の `song.extensions["analyzer.session"]`（古い結果には無い）。
+控えは `work/songs/<songId>/` に新しい 30 曲まで残り、結果を DELETE すると一緒に消える。ないときは 404 `SONG_NOT_FOUND`。
+
+- `GET /api/songs/{songId}` → `{"id", "hasAudio": bool, "canAlign": bool, "lyrics": "行を改行でつないだもの"}`
+- `GET /api/songs/{songId}/audio` → 原曲（`audio/flac`、Range 対応）。文書の時刻との関係は `audio.offsetSec + time`
+- `POST /api/songs/{songId}/lyrics`、JSON `{"lyrics", "outputName"}` → 201 `{"id", "job"}`。歌詞を差し替えて時刻を
+  合わせ直し、`outputName` を上書きする。誤りは 400（`BAD_BODY`、`EMPTY_LYRICS`、`LYRICS_TOO_LONG`、`BAD_NAME`、
+  `CANNOT_ALIGN`: 別の曲の文書か、歌声の控えが無い）
+
+文書の `extensions` のうち、画面が使うもの:
+
+| 場所 | キー | 内容 |
+|---|---|---|
+| 曲 | `analyzer.lyricsSource` | `"auto"`（聞き取り）/ `"found"`（検索。`analyzer.lyricsUrl` に取得元）/ `"user"` |
+| 区間 | `analyzer.key` | 区間のキー（例 `"F"`） |
+| 行 | `analyzer.uncertain` | 聞き取りが怪しい範囲 `[[開始, 終了), …]`（コードポイント） |
+| コード | `analyzer.confidence`、`analyzer.alternative` | 確信度（0〜1）と、0.7 未満のときの別の候補 |
+| コード | `analyzer.continued` | 前の行から続くコード |
 
 ## GET /api/outputs
 

@@ -12,9 +12,9 @@ import pytest
 
 from chordgen import pipeline
 from chordgen.pipeline import PipelineOptions, StageError, analyze, run, safe_filename
-from test_pipeline_fakes import FakeFetchError, app_home, audio_file, fakes, make_fakes  # noqa: F401
+from test_pipeline_fakes import BTC_ONLY, FOUND_LYRICS, HEARD_LINES, FakeFetchError, app_home, audio_file, fakes, make_fakes  # noqa: F401
 
-CPU = dict(device="cpu")
+CPU = BTC_ONLY
 
 
 def test_import_does_not_load_stage_modules_or_torch():
@@ -63,13 +63,113 @@ def test_extras_are_namespaced_and_json(fakes, audio_file):
     json.dumps(ex, allow_nan=False)
 
 
+# ---- 曲全体を見るモデル（既定）と、歌詞の聞き取り -------------------------------------------
+
+def test_default_uses_whole_song_model_and_hears_lyrics(fakes, audio_file):
+    events = []
+    result = analyze(audio_file, options=PipelineOptions(device="cpu"), on_progress=events.append)
+    assert fakes.names() == ["probe_audio", "resolve_meta", "separate", "analyze_lead_sheet", "analyze_parts",
+                             "search_lyrics", "transcribe_lyrics", "align_lyrics"]
+    assert [e.stage for e in events if e.status == "start"] == [
+        "probe", "separate", "leadsheet", "sections", "search", "transcribe", "lyrics"]
+    vocals, mix, _, _, cross_check = fakes.args_of("transcribe_lyrics")
+    assert (vocals.name, mix, cross_check) == ("vocals.wav", audio_file, True)
+    assert fakes.args_of("align_lyrics")[5] == [0.5, 1.0]  # 歌の音の出だしに寄せる
+    assert [ln.text for ln in result.lyrics] == list(HEARD_LINES)
+    assert result.extras["analyzer.lyricsSource"] == "auto"
+    assert [c.symbol for c in result.chords] == ["C/E", "G7(b9)"]
+    assert [s.label for s in result.sections] == ["intro", "chorus"]
+
+
+def _found():
+    return types.SimpleNamespace(text=FOUND_LYRICS, url="https://lrclib.net/api/get/1")
+
+
+def test_found_lyrics_are_used_when_they_match(fakes, audio_file):
+    fakes.found = [_found()]
+    result = analyze(audio_file, options=PipelineOptions(device="cpu"))
+    assert [ln.text for ln in result.lyrics] == ["みつけた", "うた"]
+    assert fakes.args_of("transcribe_lyrics")[4] is False  # ほかの聞き取りとの照合は省く
+    assert result.extras["analyzer.lyricsSource"] == "found"
+    assert result.extras["analyzer.lyricsUrl"] == "https://lrclib.net/api/get/1"
+
+
+def test_found_lyrics_of_another_song_are_not_used(fakes, audio_file):
+    fakes.found, fakes.found_matches = [_found()], False
+    result = analyze(audio_file, options=PipelineOptions(device="cpu"))
+    assert [ln.text for ln in result.lyrics] == list(HEARD_LINES)
+    assert fakes.args_of("transcribe_lyrics")[4] is True
+    assert result.extras["analyzer.lyricsSource"] == "auto" and "analyzer.lyricsUrl" not in result.extras
+
+
+def test_search_failure_falls_back_to_hearing(fakes, audio_file):
+    fakes.fail["search_lyrics"] = OSError("offline")
+    result = analyze(audio_file, options=PipelineOptions(device="cpu"))
+    assert [ln.text for ln in result.lyrics] == list(HEARD_LINES)
+    assert result.extras["analyzer.skippedStages"] == ["search"]
+
+
+@pytest.mark.parametrize(("opts", "lyrics"), [(dict(find_lyrics=False), None), (dict(auto_lyrics=False), None),
+                                              (dict(), "そらに")])
+def test_no_search_when_not_wanted(fakes, audio_file, opts, lyrics):
+    analyze(audio_file, lyrics_text=lyrics, options=PipelineOptions(device="cpu", **opts))
+    assert "search_lyrics" not in fakes.names()
+
+
+def test_given_lyrics_win_over_hearing(fakes, audio_file):
+    result = analyze(audio_file, lyrics_text="そらに", options=PipelineOptions(device="cpu"))
+    assert [ln.text for ln in result.lyrics] == ["そらに"]
+    assert result.extras["analyzer.lyricsSource"] == "user"
+
+
+def test_whole_song_model_ignores_btc_options(fakes, audio_file):
+    analyze(audio_file, options=PipelineOptions(device="cpu", auto_lyrics=False, chord_input="no_drums",
+                                                bass_mode="slash"))
+    assert fakes.names() == ["probe_audio", "resolve_meta", "analyze_lead_sheet", "analyze_parts"]
+
+
+def test_hearing_failure_still_gives_chords(fakes, audio_file):
+    fakes.fail["transcribe_lyrics"] = RuntimeError("whisper boom")
+    result = analyze(audio_file, options=PipelineOptions(device="cpu"))
+    assert result.lyrics is None and result.chords
+    assert result.extras["analyzer.skippedStages"] == ["transcribe", "lyrics"]
+    assert "analyzer.lyricsSource" not in result.extras
+
+
+def test_hearing_failure_keeps_given_lyrics(fakes, audio_file):
+    fakes.fail["transcribe_lyrics"] = RuntimeError("whisper boom")
+    result = analyze(audio_file, lyrics_text="そらに", options=PipelineOptions(device="cpu"))
+    assert [ln.text for ln in result.lyrics] == ["そらに"]
+
+
+def test_alignment_failure_keeps_heard_lyrics(fakes, audio_file):
+    fakes.fail["align_lyrics"] = RuntimeError("align boom")
+    result = analyze(audio_file, options=PipelineOptions(device="cpu"))
+    assert [ln.text for ln in result.lyrics] == list(HEARD_LINES)
+    assert result.lyrics[0].uncertain == [(0, 1)]
+
+
+def test_section_failure_is_skipped(fakes, audio_file):
+    fakes.fail["analyze_parts"] = RuntimeError("parts boom")
+    result = analyze(audio_file, options=PipelineOptions(device="cpu"))
+    assert result.sections == [] and result.chords
+    assert result.extras["analyzer.skippedStages"] == ["sections"]
+
+
+def test_lead_sheet_failure_is_fatal(fakes, audio_file):
+    fakes.fail["analyze_lead_sheet"] = RuntimeError("boom")
+    with pytest.raises(StageError) as ei:
+        analyze(audio_file, options=PipelineOptions(device="cpu"))
+    assert ei.value.stage == "leadsheet"
+
+
 def test_no_snap(fakes, audio_file):
     analyze(audio_file, options=PipelineOptions(snap=False, **CPU))
     assert "snap_to_beats" not in fakes.names()
 
 
 def test_model_option_is_passed(fakes, audio_file):
-    analyze(audio_file, options=PipelineOptions(chord_model="btc", **CPU))
+    analyze(audio_file, options=PipelineOptions(**{**CPU, "chord_model": "btc"}))
     assert fakes.args_of("recognize_chords")[2] == "btc"
 
 
@@ -122,10 +222,11 @@ def test_bass_runs_after_snap(fakes, audio_file):
 
 def test_lyrics_use_vocals_and_language(fakes, audio_file):
     result = analyze(audio_file, lyrics_text="そらに\n\nうかぶ\n", options=PipelineOptions(lyrics_language="ja", **CPU))
-    path, text, device, lang = fakes.args_of("align_lyrics")
+    path, lines, _, lang, device, _ = fakes.args_of("align_lyrics")
     assert path.name == "vocals.wav"
-    assert text == "そらに\n\nうかぶ\n"
+    assert [ln.text for ln in lines] == ["そらに", "うかぶ"]
     assert (device, lang) == ("cpu", "ja")
+    assert fakes.args_of("transcribe_lyrics")[3:] == ("ja", False)  # 渡された歌詞には照合をしない
     assert [ln.text for ln in result.lyrics] == ["そらに", "うかぶ"]
 
 
