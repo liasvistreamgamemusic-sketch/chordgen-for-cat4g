@@ -201,8 +201,8 @@ def test_shortcut_starts_app_mode_and_is_opt_in():
     script = (ROOT / "portable" / "shortcut.ps1").read_bytes()
     assert script.startswith(b"\xef\xbb\xbf") and script.count(b"\n") == script.count(b"\r\n")
     body = script.decode("utf-8-sig")
-    assert "'--app'" in body and "chordgen.ico" in body
-    assert (ROOT / "portable" / "chordgen.ico").read_bytes()[:4] == b"\x00\x00\x01\x00"
+    assert "'--app'" in body and "app.ico" in body
+    assert (ROOT / "portable" / "app.ico").read_bytes()[:4] == b"\x00\x00\x01\x00"
     # フォルダの外に置くので、利用者が頼んだときだけ作る
     setup = (ROOT / "portable" / "install.py").read_text(encoding="utf-8") + _text(SETUP_BAT)
     assert "shortcut.ps1" not in setup

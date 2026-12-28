@@ -23,7 +23,7 @@ $s = $shell.CreateShortcut($Link)
 $s.TargetPath = $RunBat
 $s.Arguments = '--app'
 $s.WorkingDirectory = $App
-$s.IconLocation = (Join-Path $PSScriptRoot 'chordgen.ico') + ',0'
+$s.IconLocation = (Join-Path $PSScriptRoot 'app.ico') + ',0'
 $s.WindowStyle = 7  # 最小化
 $s.Description = 'chordgen: 曲からコード譜の下書きを作る'
 $s.Save()
