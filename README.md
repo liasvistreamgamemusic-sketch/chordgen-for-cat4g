@@ -173,7 +173,8 @@ runtime\python\python.exe portable\check_outside_writes.py run -- run.bat 自作
 
 1. Demucs で歌声を分ける。
 2. SheetSage2-Refined で拍・小節・キー・区間・歌のメロディを、Tsumugi-Chords でコードを解析する。
-3. 歌詞を [LRCLIB](https://lrclib.net) で検索する。送るのは題名とアーティストだけ。聞き取りと半分以上の文字が
+3. 歌詞を [LRCLIB](https://lrclib.net) で検索する。送るのは題名とアーティストだけ。
+   入れた題名で見つからなければ、動画やタグの元の題名でも探す。聞き取りと半分以上の文字が
    合うものだけを使い、別の曲の歌詞は使わない。
 4. 合う歌詞がなければ、3 通り（歌声だけを Whisper、原曲を Whisper、歌声だけを Qwen3-ASR）で聞き取って突き合わせる。
    2 つが一致すればそちらに直し、直した所と決まらない所に「要確認」の印を付ける。

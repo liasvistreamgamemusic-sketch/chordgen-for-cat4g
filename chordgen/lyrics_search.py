@@ -11,7 +11,9 @@ import difflib
 import json
 import logging
 import re
+import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Sequence
@@ -27,7 +29,9 @@ API_URL = "https://lrclib.net/api"
 USER_AGENT = "Mozilla/5.0 (compatible; lyrics-client)"  # 利用者やアプリが分かる情報は入れない
 TIMEOUT_SEC = 10.0
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
-MAX_QUERIES = 4
+MAX_QUERIES = 5
+MAX_RETRY_AFTER_SEC = 5.0  # 混んでいると言われたとき、これ以内なら待って一度だけやり直す
+_BUSY_STATUS = (429, 503)
 DURATION_TOLERANCE_SEC = 15.0  # 前後の無音や、動画だけの前置きの分
 MIN_MATCH = 0.5  # 聞き取りとの一致がこれ以上なら、同じ曲の歌詞とみなす
 MIN_CHARS = 10  # これより短い歌詞や聞き取りでは、偶然の一致と区別できない
@@ -76,21 +80,29 @@ def clean_title(title: str) -> str:
     return re.sub(r"\s+", " ", s).strip(" -–—/／|｜")
 
 
-def queries(meta: TrackMeta) -> list[dict[str, str]]:
-    """試す検索の条件（確かなものから順に）。"""
-    title = clean_title(meta.title or "")
-    if not title:
-        return []
-    out: list[dict[str, str]] = []
-    if meta.artist:
-        out.append({"track_name": title, "artist_name": meta.artist.strip()})
-    parts = [p.strip() for p in _SPLIT_RE.split(title) if p.strip()]
-    if len(parts) == 2:  # 「アーティスト - 曲名」と「曲名 / アーティスト」
-        out.append({"track_name": parts[1], "artist_name": parts[0]})
-        out.append({"track_name": parts[0], "artist_name": parts[1]})
-    out.append({"q": title})
-    unique = []
-    for q in out:
+def queries(metas: Sequence[TrackMeta]) -> list[dict[str, str]]:
+    """試す検索の条件（確かなものから順に）。
+
+    metas は、利用者が入れた題名、動画の題名、音源のタグのように、出どころの違う情報を並べたもの。
+    「セレンディピティ」と入れた曲が "Serendipity" で登録されている、といった表記の違いを補う。
+    """
+    exact: list[dict[str, str]] = []
+    loose: list[dict[str, str]] = []
+    known = [m.artist.strip() for m in metas if m.artist and m.artist.strip()]
+    for meta in metas:
+        title = clean_title(meta.title or "")
+        if not title:
+            continue
+        exact += [{"track_name": title, "artist_name": a} for a in known]
+        parts = [p.strip() for p in _SPLIT_RE.split(title) if p.strip()]
+        if len(parts) == 2:  # 「アーティスト - 曲名」と「曲名 / アーティスト」
+            exact.append({"track_name": parts[1], "artist_name": parts[0]})
+            exact.append({"track_name": parts[0], "artist_name": parts[1]})
+        loose.append({"q": title})
+    # 題名の表記がどれも違うとき。長さの近い曲だけを残し、聞き取りと照らして選ぶ
+    artists = [{"q": a} for a in known]
+    unique: list[dict[str, str]] = []
+    for q in [*exact, *loose, *artists]:
         if q not in unique:
             unique.append(q)
     return unique[:MAX_QUERIES]
@@ -110,8 +122,12 @@ def usable(records: Any, duration: float) -> list[FoundLyrics]:
         if length is not None and abs(length - duration) > DURATION_TOLERANCE_SEC:
             continue
         found.append(FoundLyrics(text.strip(), f"{API_URL}/get/{r['id']}", length, line_starts(r.get("syncedLyrics"), text)))
-    found.sort(key=lambda f: abs(f.duration - duration) if f.duration is not None else DURATION_TOLERANCE_SEC)
+    found.sort(key=lambda f: _distance(f, duration))
     return found[:MAX_CANDIDATES]
+
+
+def _distance(f: FoundLyrics, duration: float) -> float:
+    return abs(f.duration - duration) if f.duration is not None else DURATION_TOLERANCE_SEC
 
 
 def match_ratio(text: str, heard: Sequence[TimedWord]) -> float:
@@ -147,10 +163,36 @@ def _get(params: dict[str, str]) -> Any:
         return json.loads(r.read(MAX_RESPONSE_BYTES))
 
 
-def search_lyrics(meta: TrackMeta, duration: float) -> list[FoundLyrics]:
-    """歌詞の候補を探す。見つからなければ空。繋がらないときは例外を投げる。"""
-    for q in queries(meta):
-        found = usable(_get(q), duration)
-        if found:
-            return found
-    return []
+def _get_patiently(params: dict[str, str]) -> Any:
+    """混んでいると言われたら、短い間なら待って一度だけやり直す。"""
+    try:
+        return _get(params)
+    except urllib.error.HTTPError as e:
+        wait = e.headers.get("Retry-After", "") if e.headers else ""
+        if e.code not in _BUSY_STATUS or not wait.isdigit() or int(wait) > MAX_RETRY_AFTER_SEC:
+            raise
+        time.sleep(int(wait))
+        return _get(params)
+
+
+def search_lyrics(metas: Sequence[TrackMeta], duration: float) -> list[FoundLyrics]:
+    """歌詞の候補を探す。見つからなければ空。繋がらないときは例外を投げる。
+
+    題名とアーティストの両方が合うものがあれば、そこでやめる。題名だけ・アーティストだけの検索には
+    別の曲も混ざるので、最後まで集めて、後で聞き取りと照らす。
+    """
+    found: dict[str, FoundLyrics] = {}
+    for q in queries(metas):
+        try:
+            records = _get_patiently(q)
+        except urllib.error.HTTPError as e:
+            if e.code in _BUSY_STATUS:
+                if found:  # ここまでに見つかったものを使う
+                    break
+                raise RuntimeError("歌詞データベースが混んでいます。しばらくしてから解析し直すと、見つかることがあります") from e
+            raise
+        for f in usable(records, duration):
+            found.setdefault(f.url, f)
+        if found and "track_name" in q:
+            break
+    return sorted(found.values(), key=lambda f: _distance(f, duration))[:MAX_CANDIDATES]
